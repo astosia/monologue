@@ -225,6 +225,25 @@ module.exports = [
   {
     "type": "section",
     "items": [
+      { "type": "heading", "defaultValue": "Background", "capabilities": ["COLOR"] },
+      { "type": "select", "messageKey": "BackgroundStyle", "label": "Background", "defaultValue": "0", "capabilities": ["COLOR"],
+        "description": "A pattern has its own colours, and everything on top of it is white (black on Rose). To choose those too, set Colour Theme to Custom colours",
+        "options": [
+          { "label": "Flat colour", "value": "0" },
+          { "label": "Rose", "value": "2" },
+          { "label": "Sunburst", "value": "3" },
+          { "label": "Hammered", "value": "4" },
+          { "label": "Fumé", "value": "6" },
+          { "label": "Enamel", "value": "7" },
+          { "label": "Textured", "value": "9" }
+        ] }
+    ].concat([1, 2, 3, 4].map(function(n) {
+      // (which show, and what they're called, depends on the pattern: modifications.js)
+      return colour("PicColor" + n, "Background colour " + n, "FFFFFF", "COLOR");
+    }), [
+      { "type": "button", "id": "PIC_COLOURS_RESET", "defaultValue": "Reset background colours", "capabilities": ["COLOR"] },
+      // (hidden, phone only: the colours last used with each pattern)
+      { "type": "input", "messageKey": "PicColorMemory", "label": "", "defaultValue": "", "capabilities": ["COLOR"] },
       { "type": "heading", "defaultValue": "Colours" },
       { "type": "select", "messageKey": "ThemeSelect", "label": "Colour Theme", "defaultValue": "wh",
         "capabilities": ["COLOR"], "options": themeOptions("colour") },
@@ -254,7 +273,7 @@ module.exports = [
       colour("BWBTQTColor", "Bluetooth & Quiet Time Icons", "000000", "BW"),
       // (hidden, phone only: what "My previous custom colours" brings back)
       { "type": "input", "messageKey": "CustomColourMemory", "label": "", "defaultValue": "" }
-    ]
+    ])
   },
   {
     "type": "section",

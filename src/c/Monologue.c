@@ -1,6 +1,7 @@
 #include <pebble.h>
 #include "Monologue.h"
 #include "layout.h"
+#include "backgrounds.h"
 #include "utils/weekday.h"
 #include "utils/month.h"
 #include "utils/MathUtils.h"
@@ -772,8 +773,14 @@ static void prv_draw_tick(GContext *ctx, int angle, bool major, GColor colour) {
 }
 
 static void prv_bg_update_proc(Layer *layer, GContext *ctx) {
-  graphics_context_set_fill_color(ctx, COLOUR(BackgroundColor1, BWBackgroundColor1));
-  graphics_fill_rect(ctx, GRect(0, 0, bounds.size.w, bounds.size.h), 0, GCornerNone);
+  GRect screen = GRect(0, 0, bounds.size.w, bounds.size.h);
+#ifdef PBL_COLOR
+  if (!settings.BackgroundStyle || !background_draw(ctx, settings.BackgroundStyle, settings.PicColor, screen))
+#endif
+  {
+    graphics_context_set_fill_color(ctx, COLOUR(BackgroundColor1, BWBackgroundColor1));
+    graphics_fill_rect(ctx, screen, 0, GCornerNone);
+  }
   graphics_context_set_antialiased(ctx, true);
   if (settings.showMinorTick) {
     int count = settings.MinorTickCount;
@@ -819,34 +826,38 @@ static void prv_hand_update_proc(Layer *layer, GContext *ctx) {
   }
   GPoint shadow_back = add_points(back, shadow), shadow_centre = add_points(centre, shadow);
   GColor background = COLOUR(BackgroundColor1, BWBackgroundColor1);
-  // (with the shadow off, it's drawn in the background colour: a thin gap round the hand)
+  // (with the shadow off, it's drawn in the background colour: a thin gap round the hand. Not on a
+  // pattern, where it would show.)
+  bool draw_shadow = COLOUR(ShadowOn, BWShadowOn) || PBL_IF_COLOR_ELSE(!settings.BackgroundStyle, true);
   GColor shadow_colour = COLOUR(ShadowOn, BWShadowOn) ? COLOUR(MinuteHandShadowColor, BWMinuteHandShadowColor) : background;
   GColor colour = COLOUR(MinutesHandColor, BWMinHandBatLineColor);
 
   graphics_context_set_antialiased(ctx, true);
-  graphics_context_set_fill_color(ctx, shadow_colour);
+  if (draw_shadow) {
+    graphics_context_set_fill_color(ctx, shadow_colour);
 #ifdef PBL_COLOR
-  graphics_context_set_stroke_color(ctx, shadow_colour);
-  graphics_context_set_stroke_width(ctx, settings.HandThickness);
-  graphics_draw_line(ctx, shadow_back, shadow_tip);
+    graphics_context_set_stroke_color(ctx, shadow_colour);
+    graphics_context_set_stroke_width(ctx, settings.HandThickness);
+    graphics_draw_line(ctx, shadow_back, shadow_tip);
 #else   // lines can't be grey on black & white watches, but filled shapes can
-  int dx = shadow_tip.x - shadow_back.x, dy = shadow_tip.y - shadow_back.y;
-  int length_squared = dx * dx + dy * dy, length = 1;
-  while (length * length < length_squared) { length++; }
-  int px = dy * settings.HandThickness / length, py = dx * settings.HandThickness / length;
-  GPoint points[4] = {
-    GPoint(shadow_back.x - px, shadow_back.y + py), GPoint(shadow_back.x + px, shadow_back.y - py),
-    GPoint(shadow_tip.x + px, shadow_tip.y - py), GPoint(shadow_tip.x - px, shadow_tip.y + py),
-  };
-  GPathInfo info = { .num_points = 4, .points = points };
-  GPath *path = gpath_create(&info);
-  if (path) {
-    gpath_draw_filled(ctx, path);
-    gpath_destroy(path);
-  }
+    int dx = shadow_tip.x - shadow_back.x, dy = shadow_tip.y - shadow_back.y;
+    int length_squared = dx * dx + dy * dy, length = 1;
+    while (length * length < length_squared) { length++; }
+    int px = dy * settings.HandThickness / length, py = dx * settings.HandThickness / length;
+    GPoint points[4] = {
+      GPoint(shadow_back.x - px, shadow_back.y + py), GPoint(shadow_back.x + px, shadow_back.y - py),
+      GPoint(shadow_tip.x + px, shadow_tip.y - py), GPoint(shadow_tip.x - px, shadow_tip.y + py),
+    };
+    GPathInfo info = { .num_points = 4, .points = points };
+    GPath *path = gpath_create(&info);
+    if (path) {
+      gpath_draw_filled(ctx, path);
+      gpath_destroy(path);
+    }
 #endif
-  graphics_fill_circle(ctx, shadow_back, settings.BackSize);
-  graphics_fill_circle(ctx, shadow_centre, settings.CentreSize);
+    graphics_fill_circle(ctx, shadow_back, settings.BackSize);
+    graphics_fill_circle(ctx, shadow_centre, settings.CentreSize);
+  }
 
   graphics_context_set_stroke_color(ctx, colour);
   graphics_context_set_stroke_width(ctx, settings.HandThickness);
@@ -981,6 +992,10 @@ static void prv_inbox_received_handler(DictionaryIterator *iter, void *context) 
   prv_get_colour(iter, MESSAGE_KEY_DateColor, &settings.DateColor);
   prv_get_colour(iter, MESSAGE_KEY_BatteryLineColor, &settings.BatteryLineColor);
   prv_get_colour(iter, MESSAGE_KEY_BTQTColor, &settings.BTQTColor);
+  settings.BackgroundStyle = prv_int(iter, MESSAGE_KEY_BackgroundStyle, settings.BackgroundStyle, 0, 9);
+  const uint32_t pic_keys[BACKGROUND_COLOURS] = { MESSAGE_KEY_PicColor1, MESSAGE_KEY_PicColor2, MESSAGE_KEY_PicColor3,
+    MESSAGE_KEY_PicColor4 };
+  for (int i = 0; i < BACKGROUND_COLOURS; i++) { prv_get_colour(iter, pic_keys[i], &settings.PicColor[i]); }
 #else
   prv_get_bool(iter, MESSAGE_KEY_BWShadowOn, &settings.BWShadowOn);
   prv_get_colour(iter, MESSAGE_KEY_BWBackgroundColor1, &settings.BWBackgroundColor1);
@@ -1065,9 +1080,9 @@ static void prv_init(void) {
   window_stack_push(s_window, true);
 
   app_message_register_inbox_received(prv_inbox_received_handler);
-  // Inbox: the biggest settings message is ~480 bytes (colour watches, 17-letter logo).
+  // Inbox: the biggest settings message is ~560 bytes (colour watches, 17-letter logo).
   // Outbox: the watch never sends anything, so as small as it goes.
-  messages_open(640, MESSAGES_OUTBOX_INT32S(1));
+  messages_open(PBL_IF_COLOR_ELSE(768, 640), MESSAGES_OUTBOX_INT32S(1));
 }
 
 static void prv_deinit(void) {

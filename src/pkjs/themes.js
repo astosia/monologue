@@ -14,6 +14,11 @@
 //   icons   Bluetooth and Quiet Time         BTQTColor
 // bw (black & white watches): ticks = all ticks; hand = the hand and the battery line.
 //
+// onBackground: used instead of the chosen colour theme's (Custom colours stay as they are) while a
+// background from background_styles.json is on, so everything on top of it can be read. Each
+// background says which set it uses ("onTop" in background_styles.json). (The bg
+// only shows if the watch can't draw the background.)
+//
 // Colours are the Pebble palette: 00, 55, AA or FF for each pair. Don't change an id: it's what
 // people's saved settings hold. "cu" is always Custom.
 module.exports = {
@@ -24,6 +29,10 @@ module.exports = {
     { "id": "pl", "name": "Purple",        "bg": "AA00AA", "shadow": "550055", "major": "FFAAFF", "minor": "550055", "digits": "FFAAFF", "hand": "FFAAFF", "text": "FFAAFF", "line": "550000", "icons": "550055" },
     { "id": "gr", "name": "Black & Green", "bg": "000000", "shadow": "005500", "major": "55FF00", "minor": "005500", "digits": "55FF00", "hand": "55FF00", "text": "00FF00", "line": "FFFFAA", "icons": "005500" }
   ],
+  "onBackground": {
+    "white": { "bg": "000000", "shadow": "000000", "major": "FFFFFF", "minor": "FFFFFF", "digits": "FFFFFF", "hand": "FFFFFF", "text": "FFFFFF", "line": "FFFFFF", "icons": "FFFFFF" },
+    "black": { "bg": "FFFFFF", "shadow": "FFFFFF", "major": "000000", "minor": "000000", "digits": "000000", "hand": "000000", "text": "000000", "line": "000000", "icons": "000000" }
+  },
   "bw": [
     { "id": "wh", "name": "White", "bg": "FFFFFF", "shadow": "555555", "ticks": "000000", "digits": "000000", "hand": "000000", "text": "000000", "icons": "000000" },
     { "id": "bl", "name": "Black", "bg": "000000", "shadow": "555555", "ticks": "FFFFFF", "digits": "FFFFFF", "hand": "FFFFFF", "text": "FFFFFF", "icons": "FFFFFF" }

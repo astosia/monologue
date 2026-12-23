@@ -4,11 +4,14 @@ var customClay = require('./modifications');
 var messageKeys = require('message_keys');
 var messages = require('./messages')(messageKeys);
 var THEMES = require('./themes');
+var BACKGROUND_MAPS = require('./background_maps.json');
 
+var BACKGROUND_STYLES = require('./background_styles.json').styles;
 // The settings page gets the themes and the watch's own fonts (for its preview) with it
 var clay = new Clay(clayConfig, customClay, {
   autoHandleEvents: false,
-  userData: { themes: THEMES, fonts: require('./preview_fonts.json'), dates: require('./date_names.json') }
+  userData: { themes: THEMES, fonts: require('./preview_fonts.json'), dates: require('./date_names.json'),
+              backgrounds: BACKGROUND_STYLES, backgroundMaps: BACKGROUND_MAPS }
 });
 
 // ---- Settings saved by older versions -----------------------------------------------------------
@@ -59,7 +62,7 @@ function migrate(settings) {
 // Each watch's settings, kept apart on the phone
 var watchSettings = require('./watch_settings')(clay, {
   prefix: 'monologue-watch-settings:',
-  firstTimeDrop: ['CustomColourMemory'],
+  firstTimeDrop: ['CustomColourMemory', 'PicColorMemory'],
   migrate: migrate
 });
 
@@ -78,6 +81,11 @@ var themes = require('./colour_themes')({
     line: ['BatteryLineColor'],
     icons: ['BTQTColor', 'BWBTQTColor']
   },
+  // with a background on, everything on top of it is white or black instead (themes.js's onBackground)
+  replace: function(settings) {
+    var background = BACKGROUND_STYLES[String(settings.BackgroundStyle)];
+    return background ? THEMES.onBackground[background.onTop] : null;
+  },
   select: { day: 'ThemeSelect', dayBW: 'BWThemeSelect' },
   defaults: { day: 'wh', dayBW: 'wh' },
   messageKeys: messageKeys,
@@ -86,9 +94,10 @@ var themes = require('./colour_themes')({
 });
 
 // Settings only the phone uses, and ones each kind of watch has no use for
-var PHONE_ONLY_KEYS = themes.phoneOnlyKeys().concat(['PreviewPlatformOverride']);
+var PHONE_ONLY_KEYS = themes.phoneOnlyKeys().concat(['PreviewPlatformOverride', 'PicColorMemory']);
 var COLOUR_KEYS = ['ShadowOn', 'BackgroundColor1', 'MinuteHandShadowColor', 'MajorTickColor', 'MinorTickColor',
-                   'HourDigitsColor', 'MinutesHandColor', 'DateColor', 'BatteryLineColor', 'BTQTColor'];
+                   'HourDigitsColor', 'MinutesHandColor', 'DateColor', 'BatteryLineColor', 'BTQTColor', 'BackgroundStyle',
+                   'PicColor1', 'PicColor2', 'PicColor3', 'PicColor4'];
 var BW_KEYS = ['BWShadowOn', 'BWBackgroundColor1', 'BWMinuteHandShadowColor', 'BWMajorTickColor', 'BWMinHandBatLineColor',
                'BWHourDigitsColor', 'BWDateColor', 'BWBTQTColor'];
 function forThisWatch(dict) {
@@ -100,6 +109,8 @@ function forThisWatch(dict) {
 
 Pebble.addEventListener('showConfiguration', function() {
   watchSettings.beforeOpen();
+  // (the preview's copies of the patterns are most of the page's size, and only colour watches show them)
+  clay.meta.userData.backgroundMaps = themes.isBW() ? {} : BACKGROUND_MAPS;
   Pebble.openURL(clay.generateUrl());
 });
 

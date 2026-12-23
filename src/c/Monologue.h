@@ -81,4 +81,7 @@ typedef struct ClaySettings {
   uint8_t MinorTickCount;       // 60 (one a minute), 48 or 24 (every 15 or 30 minutes, for an hour hand)
   uint8_t DateFormat[4];        // each position's date (DATE_...): top, right, bottom, left
   char DateLanguage[6];         // "auto" (the watch's), or a locale: "fr_FR"
+  // ---- added in 3.1.0 ----
+  uint8_t BackgroundStyle;      // 0 flat, or a pattern (backgrounds.c). Colour watches only
+  GColor PicColor[4];           // the pattern's colours
 } __attribute__((__packed__)) ClaySettings;

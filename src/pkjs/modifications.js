@@ -104,6 +104,11 @@ module.exports = function(minified) {
     };
     var PREVIEW_THEMES = themeTable(THEMES_FILE.colour);
     var PREVIEW_BW_THEMES = themeTable(THEMES_FILE.bw);
+    // white and black: replace the chosen theme while a background is on (index.js's `replace`)
+    var ON_BACKGROUND_THEMES = {};
+    Object.keys(THEMES_FILE.onBackground || {}).forEach(function(id) {
+        ON_BACKGROUND_THEMES[id] = themeTable([THEMES_FILE.onBackground[id]])[undefined];
+    });
 
     // ---- Custom colours: show only with the custom theme; load a preset into them; remember yours
     // FACE: the custom theme's items, and which theme slot (themes.js) fills each custom picker.
@@ -297,6 +302,379 @@ module.exports = function(minified) {
     };
 
     // =================================================================
+    // FACE: patterned backgrounds, as Tangent's (colour watches only). Each is a map: one byte per
+    // pixel saying where it sits along the pattern's colours (PicColor1-4). The watch turns the map
+    // into colours with a 256-entry table and dithers to the 64 Pebble colours (backgrounds.c); this
+    // does exactly the same, from its own copy of the maps. Names and default colours:
+    // background_styles.json; maps: background_maps.json; both through index.js.
+    // =================================================================
+    var BACKGROUND_STYLES = (config.meta && config.meta.userData && config.meta.userData.backgrounds) || {};
+    var BACKGROUND_MAPS = (config.meta && config.meta.userData && config.meta.userData.backgroundMaps) || {};
+    var PIC_KEYS = ["PicColor1", "PicColor2", "PicColor3", "PicColor4"];
+    var PIC_BAYER = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
+    var PICTURE_SOURCES = {};    // decoded map bytes, by name + size
+    var BG_PICTURE_CACHE = {};   // finished canvases, by style + size + colours
+
+    // ---- colour table: the same integer arithmetic as prv_build_picture_lut (backgrounds.c) ----
+    var picStep = function(a, b, num, den) {
+        return b >= a ? a + Math.floor((b - a) * num / den) : a - Math.floor((a - b) * num / den);
+    };
+    var picToHsv = function(c) {
+        var r = c[0], g = c[1], b = c[2];
+        var mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn;
+        var s = mx ? Math.floor(d * 255 / mx) : 0, h;
+        if (d === 0) h = 0;
+        else if (mx === r) h = g >= b ? Math.floor(256 * (g - b) / d) : 1536 - Math.floor(256 * (b - g) / d);
+        else if (mx === g) h = b >= r ? 512 + Math.floor(256 * (b - r) / d) : 512 - Math.floor(256 * (r - b) / d);
+        else h = r >= g ? 1024 + Math.floor(256 * (r - g) / d) : 1024 - Math.floor(256 * (g - r) / d);
+        return [h % 1536, s, mx];
+    };
+    var picFromHsv = function(h, s, v) {
+        var region = Math.floor(h / 256), f = h % 256;
+        var p = Math.floor(v * (255 - s) / 255);
+        var q = Math.floor(v * (255 - Math.floor(s * f / 256)) / 255);
+        var t = Math.floor(v * (255 - Math.floor(s * (256 - f) / 256)) / 255);
+        return [[v, t, p], [q, v, p], [p, v, t], [p, q, v], [t, p, v], [v, p, q]][region];
+    };
+    var picBlend = function(a, b, num, den) {
+        var A = picToHsv(a), B = picToHsv(b);
+        if (A[1] === 0) A[0] = B[0];
+        if (B[1] === 0) B[0] = A[0];
+        var dh = B[0] - A[0];
+        if (dh > 768) dh -= 1536; else if (dh < -768) dh += 1536;
+        var h = dh >= 0 ? A[0] + Math.floor(dh * num / den) : A[0] - Math.floor(-dh * num / den);
+        h = (h + 1536) % 1536;
+        return picFromHsv(h, picStep(A[1], B[1], num, den), picStep(A[2], B[2], num, den));
+    };
+    // A rose colour: `pos` along the stops (left side 0..127 via stop 2, right side 128..255 via
+    // stop 3), lightened by `white`, darkened to `value`.
+    var rainbowColour = function(stops, pos, white, value) {
+        var mid = pos >= 128 ? stops[2] : stops[1], q = pos & 127;
+        var c = 2 * q <= 127 ? picBlend(stops[0], mid, 2 * q, 127) : picBlend(mid, stops[3], 2 * q - 127, 127);
+        return c.map(function(x) { return Math.floor((x + Math.floor((255 - x) * white / 255)) * value / 255); });
+    };
+
+    // style 2 rose, 3+ finishes; stops: 4 x [r, g, b]; table: rainbow bytes or null
+    var buildPictureLut = function(style, stops, table) {
+        var lut = new Uint8Array(768);
+        for (var b = 0; b < 256; b++) {
+            var c;
+            if (style >= 3) {
+                // shadow (black, or sunburst's colour 2) -> main -> highlight
+                var m = stops[0], hi = stops[1], sh = style === 3 ? stops[1] : [0, 0, 0];
+                c = b <= 128 ? [picStep(sh[0], m[0], b, 128), picStep(sh[1], m[1], b, 128), picStep(sh[2], m[2], b, 128)]
+                             : [picStep(m[0], hi[0], b - 128, 127), picStep(m[1], hi[1], b - 128, 127),
+                                picStep(m[2], hi[2], b - 128, 127)];
+            } else {
+                var pos = table[b * 3], white = table[b * 3 + 1], value = table[b * 3 + 2];
+                c = rainbowColour(stops, pos, white, value);
+            }
+            for (var k = 0; k < 3; k++) lut[b * 3 + k] = Math.floor((c[k] * 48 + 127) / 255);
+        }
+        return lut;
+    };
+
+    // Map bytes for one background at one size: {mode, w, h, bytes, table}, null while the
+    // embedded PNG is loading (the preview redraws when it's ready), undefined if missing.
+    var getPictureSource = function(name, w, h) {
+        var set = BACKGROUND_MAPS[name];
+        var label = set && (set.tile ? "tile" : w + "x" + h);
+        var entry = set && set[label];
+        if (!entry) return undefined;
+        var key = name + ":" + label;
+        var src = PICTURE_SOURCES[key];
+        if (src) return src.bytes ? src : null;
+        src = PICTURE_SOURCES[key] = { mode: entry[0] };
+        if (entry[2]) {
+            var bin = atob(entry[2]);
+            src.table = new Uint8Array(bin.length);
+            for (var i = 0; i < bin.length; i++) src.table[i] = bin.charCodeAt(i);
+        }
+        var img = new Image();
+        img.onload = function() {
+            try {
+                var cv = document.createElement('canvas');
+                cv.width = img.naturalWidth;
+                cv.height = img.naturalHeight;
+                var g2 = cv.getContext('2d');
+                g2.drawImage(img, 0, 0);
+                var px = g2.getImageData(0, 0, cv.width, cv.height).data;
+                var bytes = new Uint8Array(cv.width * cv.height);
+                for (var j = 0; j < bytes.length; j++) bytes[j] = px[j * 4];
+                src.w = cv.width;
+                src.h = cv.height;
+                src.bytes = bytes;
+                drawPreview();
+            } catch (err) {
+                console.error("Couldn't read background map " + key + ":", err);
+            }
+        };
+        img.src = entry[1];
+        return null;
+    };
+
+    // The map byte for every screen pixel (as background_draw reads it)
+    var expandPictureMap = function(src, w, h) {
+        var out = new Uint8Array(w * h), sw = src.w, sh = src.h, b = src.bytes;
+        for (var y = 0; y < h; y++) {
+            var sy = src.mode === 0 ? y : (src.mode === 3 ? y % sh : y >> 1);
+            if (sy >= sh) sy = sh - 1;
+            var k2 = (y & 1) ? sy + 1 : sy - 1;
+            if (k2 < 0) k2 = 0;
+            if (k2 >= sh) k2 = sh - 1;
+            for (var x = 0; x < w; x++) {
+                var s;
+                if (src.mode === 0) s = b[sy * sw + Math.min(x, sw - 1)];
+                else if (src.mode === 2) s = b[sy * sw + Math.min(x >> 1, sw - 1)];
+                else if (src.mode === 3) s = b[sy * sw + x % sw];
+                else {
+                    var j = Math.min(x >> 1, sw - 1);
+                    var j2 = (x & 1) ? j + 1 : j - 1;
+                    if (j2 < 0) j2 = 0;
+                    if (j2 >= sw) j2 = sw - 1;
+                    var near = 3 * b[sy * sw + j] + b[k2 * sw + j];
+                    var far = 3 * b[sy * sw + j2] + b[k2 * sw + j2];
+                    s = (3 * near + far + 8) >> 4;
+                }
+                out[y * w + x] = s;
+            }
+        }
+        return out;
+    };
+
+    var hexToRgbArray = function(hex) {
+        var n = parseInt(hex.replace('#', ''), 16);
+        // the watch only has 4 levels per channel (GColorFromHEX keeps the top 2 bits)
+        return [((n >> 22) & 3) * 85, ((n >> 14) & 3) * 85, ((n >> 6) & 3) * 85];
+    };
+
+    // The colours picked for the background (PicColor1-4), falling back to the style's own
+    var pictureStops = function(style) {
+        var info = BACKGROUND_STYLES[String(style)] || { defaults: ["FFFFFF", "FFFFFF"] };
+        return PIC_KEYS.map(function(key, i) {
+            var fallback = '#' + (info.defaults[i] || info.defaults[info.defaults.length - 1]);
+            return hexToRgbArray(getColourVal(key, fallback));
+        });
+    };
+
+    // Sunlight correction for pictures, same table as every other colour in the preview
+    // (SUNLIGHT_CORRECTED). Indexed by palette position: (R/85)*16 + (G/85)*4 + B/85.
+    var SUNLIGHT_RGB = (function() {
+        var table = [];
+        for (var i = 0; i < 64; i++) {
+            var raw = [Math.floor(i / 16), Math.floor(i / 4) % 4, i % 4].map(function(n) {
+                var hx = (n * 85).toString(16).toUpperCase();
+                return hx.length < 2 ? "0" + hx : hx;
+            }).join("");
+            var c = SUNLIGHT_CORRECTED[raw];
+            table.push([parseInt(c.substr(0, 2), 16), parseInt(c.substr(2, 2), 16), parseInt(c.substr(4, 2), 16)]);
+        }
+        return table;
+    })();
+
+    // What to draw for BackgroundStyle `style` at this screen size (sunlight corrected), or
+    // null for the flat colour (also while its map is still loading).
+    var buildBackgroundPicture = function(style, w, h) {
+        var info = BACKGROUND_STYLES[String(style)];
+        if (!info) return null;
+        var stops = pictureStops(style);
+        var cacheKey = style + ":" + w + "x" + h + ":" + stops.join(",");
+        if (BG_PICTURE_CACHE[cacheKey]) return BG_PICTURE_CACHE[cacheKey];
+        var src = getPictureSource(info.name, w, h);
+        if (!src) return null;
+
+        var lut = buildPictureLut(style, stops, src.table);
+        var map = expandPictureMap(src, w, h);
+        var canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        var gctx = canvas.getContext('2d');
+        var img = gctx.createImageData(w, h);
+        for (var y = 0; y < h; y++) {
+            for (var x = 0; x < w; x++) {
+                var e = map[y * w + x] * 3, t = PIC_BAYER[y & 3][x & 3];
+                var idx = ((lut[e] + t) >> 4) * 16 + ((lut[e + 1] + t) >> 4) * 4 + ((lut[e + 2] + t) >> 4);
+                var c = SUNLIGHT_RGB[idx], o = (y * w + x) * 4;
+                img.data[o] = c[0];
+                img.data[o + 1] = c[1];
+                img.data[o + 2] = c[2];
+                img.data[o + 3] = 255;
+            }
+        }
+        gctx.putImageData(img, 0, 0);
+        BG_PICTURE_CACHE[cacheKey] = canvas;
+        return canvas;
+    };
+
+    // The rose for the preview, drawn at the preview's own resolution (scale x the watch's) so
+    // the petals have smooth edges, and each petal in one solid colour: the average of what its
+    // dithered pixels look like in sunlight. (Drawing the watch's dithered pixels blown up by a
+    // non-whole amount looked blotchy on phones.) Same petal geometry as the watch's map
+    // (rose_map in tools/make_backgrounds.py), same colour arithmetic.
+    var ROSE_PREVIEW_CACHE = {};
+    var buildRosePreview = function(w, h, scale) {
+        var stops = pictureStops(2);
+        var key = w + "x" + h + "@" + scale + ":" + stops.join(",");
+        if (ROSE_PREVIEW_CACHE[key]) return ROSE_PREVIEW_CACHE[key];
+        var W = Math.round(w * scale), H = Math.round(h * scale);
+        var canvas = document.createElement('canvas');
+        canvas.width = W;
+        canvas.height = H;
+        var gctx = canvas.getContext('2d');
+        var img = gctx.createImageData(W, H);
+        var n = 24, pale = 0.12, darkEdge = 0.45, paleReach = 0.6;
+        var cx = (w - 1) / 2, cy = (h - 1) / 2;
+        var maxR = Math.sqrt(cx * cx + cy * cy), r0 = maxR / 2, step = 2 * Math.PI / n;
+        var clip = function(v, lo, hi) { return v < lo ? lo : (v > hi ? hi : v); };
+        var petalColours = {};
+        var petalColour = function(pos, white, value) {
+            var k = (pos * 256 + white) * 256 + value;
+            if (petalColours[k]) return petalColours[k];
+            var c = rainbowColour(stops, pos, white, value).map(function(x) { return Math.floor((x * 48 + 127) / 255); });
+            var sum = [0, 0, 0];
+            for (var t = 0; t < 16; t++) {
+                var sc = SUNLIGHT_RGB[((c[0] + t) >> 4) * 16 + ((c[1] + t) >> 4) * 4 + ((c[2] + t) >> 4)];
+                sum[0] += sc[0]; sum[1] += sc[1]; sum[2] += sc[2];
+            }
+            return (petalColours[k] = [sum[0] / 16, sum[1] / 16, sum[2] / 16]);
+        };
+        for (var Y = 0; Y < H; Y++) {
+            for (var X = 0; X < W; X++) {
+                var dx = (X + 0.5) / scale - 0.5 - cx, dy = (Y + 0.5) / scale - 0.5 - cy;
+                var r = Math.sqrt(dx * dx + dy * dy), th = Math.atan2(dy, dx);
+                var alpha = Math.acos(clip(r / (2 * r0), 0, 1));
+                var uc = Math.floor((th - alpha) / step) + 0.5, vc = Math.floor((th + alpha) / step) + 0.5;
+                var thC = (uc + vc) * step / 2;
+                var rn = 2 * r0 * Math.cos(clip((vc - uc) * step / 2, 0, Math.PI / 2)) / maxR;
+                var signed = ((((thC + 1.5 * Math.PI) % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI)) - Math.PI;
+                var d = Math.abs(signed) / Math.PI;
+                var sat = clip(pale + (rn / paleReach) * (1 - pale), pale, 1);
+                var val = 1 - darkEdge * clip((rn - 0.5) / 0.5, 0, 1);
+                var col = petalColour(Math.round(d * 127) + (signed < 0 ? 0 : 128),
+                                      Math.round((1 - sat) * 255), Math.round(val * 255));
+                var o = (Y * W + X) * 4;
+                img.data[o] = col[0];
+                img.data[o + 1] = col[1];
+                img.data[o + 2] = col[2];
+                img.data[o + 3] = 255;
+            }
+        }
+        gctx.putImageData(img, 0, 0);
+        ROSE_PREVIEW_CACHE[key] = canvas;
+        return canvas;
+    };
+
+    // Background picture colours: how many show and what they're called depends on the
+    // background (the rose has four colours, the finishes a main colour and a highlight).
+    var PIC_LABELS = {
+        rose: ["Top colour", "Left colour (9 o'clock)", "Right colour (3 o'clock)", "Bottom colour"],
+        sunburst: ["Main colour", "Shadow colour"],
+        fume: ["Colour (fades to black)"],
+        finish: ["Main colour", "Highlight colour"]
+    };
+
+    var setItemLabel = function(item, text) {
+        try {
+            var el = item.$element && item.$element[0];
+            var label = el && el.querySelector('.label');
+            if (label) label.textContent = text;
+        } catch (err) {
+            // keep Clay's own label
+        }
+    };
+
+    // Each background remembers its own colours: they're kept (in the hidden PicColorMemory
+    // setting, phone-only) whenever they change, and brought back when that background is
+    // picked again. A background that's never been changed starts with its own defaults, and
+    // "Reset background colours" puts the current one back to them.
+    var picStyle = null;          // the background the pickers currently show
+
+    var readPicMemory = function() {
+        var item = config.getItemByMessageKey("PicColorMemory");
+        try { return JSON.parse((item && item.get()) || "{}") || {}; } catch (err) { return {}; }
+    };
+    var writePicMemory = function(memory) {
+        var item = config.getItemByMessageKey("PicColorMemory");
+        if (item) item.set(JSON.stringify(memory));
+    };
+    var currentPicColours = function() {
+        return PIC_KEYS.map(function(key) {
+            var item = config.getItemByMessageKey(key);
+            return item ? item.get() : null;
+        });
+    };
+    var setPicColours = function(values) {
+        PIC_KEYS.forEach(function(key, i) {
+            var item = config.getItemByMessageKey(key);
+            if (item && values[i] !== undefined && values[i] !== null) item.set(values[i]);
+        });
+    };
+    var defaultPicColours = function(info) {
+        return PIC_KEYS.map(function(key, i) {
+            return parseInt(info.defaults[i] || info.defaults[info.defaults.length - 1], 16);
+        });
+    };
+    var rememberPicColours = function() {
+        if (!picStyle || !BACKGROUND_STYLES[picStyle]) return;
+        var memory = readPicMemory();
+        memory[picStyle] = currentPicColours();
+        writePicMemory(memory);
+    };
+
+    // Shows the pickers this background uses, with its names for them. switching: the
+    // background has just been changed, so bring back its remembered (or default) colours.
+    var updatePictureColourItems = function(switching) {
+        var styleItem = config.getItemByMessageKey("BackgroundStyle");
+        if (!styleItem) return;   // B&W watches have no pictures
+        var style = String(parseInt(styleItem.get(), 10));
+        var info = BACKGROUND_STYLES[style];
+        var labels = info ? (PIC_LABELS[info.name] || PIC_LABELS.finish) : [];
+        if (switching && info) {
+            var remembered = readPicMemory()[style];
+            if (remembered && remembered.length !== PIC_KEYS.length) remembered = null;   // (from a version with more)
+            picStyle = null;                               // don't record while swapping
+            setPicColours(remembered || defaultPicColours(info));
+        }
+        picStyle = style;
+        PIC_KEYS.forEach(function(key, i) {
+            var item = config.getItemByMessageKey(key);
+            if (!item) return;
+            var show = i < labels.length;
+            setVisible(item, show);
+            if (show) setItemLabel(item, labels[i]);
+        });
+        setVisible(config.getItemById("PIC_COLOURS_RESET"), labels.length > 0);
+    };
+
+    var resetPictureColours = function() {
+        var info = picStyle && BACKGROUND_STYLES[picStyle];
+        if (!info) return;
+        setPicColours(defaultPicColours(info));
+        rememberPicColours();
+        drawPreview();
+    };
+
+    var initBackgrounds = function() {
+        var styleItem = config.getItemByMessageKey("BackgroundStyle");
+        if (!styleItem) return;   // black & white watches
+        config.getItemByMessageKey("PicColorMemory").hide();
+        // a background that's no longer offered (the painted rainbow) shows, and saves, as flat
+        if (!BACKGROUND_STYLES[String(styleItem.get())] && String(styleItem.get()) !== "0") {
+            styleItem.set("0");
+            acceptPageChanges(["BackgroundStyle"]);
+        }
+        styleItem.on('change', function() { updatePictureColourItems(true); });
+        PIC_KEYS.forEach(function(key) {
+            var item = config.getItemByMessageKey(key);
+            if (item) item.on('change', rememberPicColours);
+        });
+        var reset = config.getItemById("PIC_COLOURS_RESET");
+        if (reset) reset.on('click', resetPictureColours);
+        updatePictureColourItems(false);
+        rememberPicColours();     // the colours saved last time belong to the saved background
+    };
+
+    // =================================================================
     // FACE: Monologue's preview. A copy of the watch's drawing (Monologue.c), step for step and with
     // the same whole-number maths, so it shows what the watch will. Change both together.
     // =================================================================
@@ -396,6 +774,8 @@ module.exports = function(minified) {
         var bw = screen.bw;
         var L = LAYOUTS[screen.geom];
         var theme = (bw ? PREVIEW_BW_THEMES : PREVIEW_THEMES)[getVal(bw ? "BWThemeSelect" : "ThemeSelect", "wh")];
+        var background = !bw && BACKGROUND_STYLES[String(getIntVal("BackgroundStyle", 0))];
+        if (theme && background) theme = ON_BACKGROUND_THEMES[background.onTop] || theme;
         var map = bw ? BW_PRESET_TO_CUSTOM : PRESET_TO_CUSTOM;
         var c = {};
         Object.keys(map).forEach(function(key) {
@@ -403,9 +783,11 @@ module.exports = function(minified) {
             c[map[key]] = bw ? colour : applySunlightCorrection(colour);
         });
         if (bw) { c.major = c.minor = c.ticks; c.line = c.hand; }
-        if (!getBoolVal(bw ? "BWShadowOn" : "ShadowOn", true)) c.shadow = c.bg;
+        var shadowOn = getBoolVal(bw ? "BWShadowOn" : "ShadowOn", true);
+        if (!shadowOn) c.shadow = c.bg;
         var m = {
             w: screen.w, h: screen.h, round: screen.round, bw: bw, colours: c, L: L,
+            background: bw ? 0 : getIntVal("BackgroundStyle", 0),
             scales: getVal("PreviewPlatformOverride", "auto") === "aplite" ? false : !!config.getItemByMessageKey("SizeTop"),
             font: String(getVal("Font", "1")) === "2" ? "J" : "C",
             roundDial: screen.round || getBoolVal("ForegroundShape", true),
@@ -422,6 +804,7 @@ module.exports = function(minified) {
         m.sizes = SLOT_NAMES.map(function(n) { return m.scales ? getIntVal("Size" + n, 100) : 100; });
         m.logoText = String(getVal("LogoText", "monologue")).slice(0, 17);
         if (m.font === "J") m.logoText = m.logoText.toUpperCase();
+        m.shadow = shadowOn || !m.background;   // (a gap round the hand would show on a pattern)
         m.is24h = preview24h;
         var zero = preview24h ? !getBoolVal("RemoveZero24h", false) : getBoolVal("AddZero12h", false);
         var hour = (zero && SAMPLE.hour < 10 ? "0" : "") + SAMPLE.hour;
@@ -728,8 +1111,15 @@ module.exports = function(minified) {
 
     var paintPreview = function(ctx, m, scale) {
         var c = m.colours, L = m.L, centre = { x: m.w / 2, y: m.h / 2 };
-        ctx.fillStyle = bwPaint(ctx, m, c.bg);
-        ctx.fillRect(0, 0, m.w, m.h);
+        var picture = m.background === 2 ? buildRosePreview(m.w, m.h, scale) :
+                      m.background ? buildBackgroundPicture(m.background, m.w, m.h) : null;
+        if (picture) {
+            ctx.imageSmoothingEnabled = false;
+            ctx.drawImage(picture, 0, 0, m.w, m.h);
+        } else {
+            ctx.fillStyle = bwPaint(ctx, m, c.bg);
+            ctx.fillRect(0, 0, m.w, m.h);
+        }
 
         // ticks
         var tick = function(deg, major, colour) {
@@ -760,9 +1150,11 @@ module.exports = function(minified) {
                                 roundedRectEdge(centre, angle, m.w / 2 - 10, m.h / 2 - 10, L.dial_corner);
         var shifted = function(p) { return { x: p.x + 2, y: p.y + 2 }; };
         var shadow = bwPaint(ctx, m, c.shadow);
-        strokeLine(ctx, shifted(back), shifted(tip), m.bw ? m.thickness * 2 : m.thickness, shadow);
-        fillCircle(ctx, shifted(back), m.end, shadow);
-        fillCircle(ctx, shifted(centre), m.centre, shadow);
+        if (m.shadow) {
+            strokeLine(ctx, shifted(back), shifted(tip), m.bw ? m.thickness * 2 : m.thickness, shadow);
+            fillCircle(ctx, shifted(back), m.end, shadow);
+            fillCircle(ctx, shifted(centre), m.centre, shadow);
+        }
         strokeLine(ctx, back, tip, m.thickness, c.hand);
         fillCircle(ctx, back, m.end, c.hand);
         fillCircle(ctx, centre, m.centre, c.hand);
@@ -774,7 +1166,7 @@ module.exports = function(minified) {
         "DigitalHour", "ForegroundShape", "PosTop", "PosRight", "PosBottom", "PosLeft", "SizeTop", "SizeRight", "SizeBottom", "SizeLeft",
         "DateTop", "DateRight", "DateBottom", "DateLeft", "DateLanguage",
         "AddZero12h", "RemoveZero24h", "EnableBattery", "EnableBatteryLine", "LogoText", "showMajorTick", "showMinorTick", "MinorTickCount",
-        "HandThickness", "CentreSize", "InnerCentreSize", "BackSize", "BackLen", "ShowBTQTIcons"].concat(CUSTOM_COLOUR_KEYS);
+        "HandThickness", "CentreSize", "InnerCentreSize", "BackSize", "BackLen", "ShowBTQTIcons", "BackgroundStyle"].concat(PIC_KEYS, CUSTOM_COLOUR_KEYS);
     // Text boxes to redraw on as the user types (they only send 'change' on losing focus)
     var PREVIEW_TYPED_KEYS = ["LogoText"];
 
@@ -998,7 +1390,7 @@ module.exports = function(minified) {
         { name: "Layout", heads: ["Style", "Positions"] },
         { name: "Text", heads: ["Time", "Date", "Battery & Logo"] },
         { name: "Dial", heads: ["Tickmarks", "Hand"] },
-        { name: "Colours", heads: ["Colours", "Custom Colours"] },
+        { name: "Colours", heads: ["Background", "Colours", "Custom Colours"] },
         { name: "Alerts", heads: ["Bluetooth & Quiet Time"] }
     ];
     // FACE (optional): move items between tabs or sections before they're tagged
@@ -1368,6 +1760,7 @@ module.exports = function(minified) {
     config.on(config.EVENTS.AFTER_BUILD, function() {
         try { sliderLikeIOS(); } catch (e) { console.log('sliders: ' + e); }
         initFaceRules();
+        try { initBackgrounds(); } catch (e) { console.log('backgrounds: ' + e); }
         THEME_SELECT_KEYS.forEach(function(key) {
             var item = config.getItemByMessageKey(key);
             if (item) item.on('change', updateCustomColourVisibility);

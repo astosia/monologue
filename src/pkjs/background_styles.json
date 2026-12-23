@@ -1,0 +1,59 @@
+{
+ "styles": {
+  "2": {
+   "name": "rose",
+   "kind": "rose",
+   "defaults": [
+    "FFFF00",
+    "00FFFF",
+    "FF00FF",
+    "0000FF"
+   ],
+   "onTop": "black"
+  },
+  "3": {
+   "name": "sunburst",
+   "kind": "finish3",
+   "defaults": [
+    "0000FF",
+    "000000"
+   ],
+   "onTop": "white"
+  },
+  "4": {
+   "name": "hammered",
+   "kind": "finish",
+   "defaults": [
+    "0055FF",
+    "55AAFF"
+   ],
+   "onTop": "white"
+  },
+  "6": {
+   "name": "fume",
+   "kind": "finish",
+   "defaults": [
+    "FF0000"
+   ],
+   "onTop": "white"
+  },
+  "7": {
+   "name": "enamel",
+   "kind": "finish",
+   "defaults": [
+    "000055",
+    "FF0000"
+   ],
+   "onTop": "white"
+  },
+  "9": {
+   "name": "textured",
+   "kind": "finish",
+   "defaults": [
+    "000000",
+    "AA5500"
+   ],
+   "onTop": "white"
+  }
+ }
+}

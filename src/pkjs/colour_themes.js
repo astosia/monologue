@@ -11,6 +11,8 @@
 //       fallbacks: { left: 'side', right: 'side' },   // optional: a slot a theme leaves out borrows another
 //       select: { day: 'DayTheme', dayBW: 'DayThemeBW',                          // the theme dropdowns
 //                 night: 'NightThemeSel', nightBW: 'NightThemeSelBW' },          // (night: optional)
+//       replace: function(settings) { return theme or null; },   // optional: colours to use instead of
+//                 // the chosen theme's with these settings (Custom is never replaced; colour watches)
 //       defaults: { day: 'cs', dayBW: 'bk', night: 'nr', nightBW: 'wh' },        // as config.js's
 //       nightSuffix: 'N',                                                         // night settings' names
 //       messageKeys: require('message_keys'),
@@ -53,6 +55,7 @@ module.exports = function(opts) {
         if (id === undefined) id = DEFAULTS[(night ? 'night' : 'day') + (isBW() ? 'BW' : '')];
         var theme = find(isBW() ? THEMES.bw : THEMES.colour, id);
         if (!theme) return null;
+        if (opts.replace && !isBW()) theme = opts.replace(settings) || theme;
         var out = {};
         Object.keys(SLOTS).forEach(function(slot) {
             var value = theme[slot] !== undefined ? theme[slot] : theme[FALLBACKS[slot]];
