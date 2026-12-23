@@ -15,6 +15,7 @@
 #define HAS_BITMAP_TEXT
 #endif
 #ifndef PBL_PLATFORM_APLITE
+#define HAS_LINES   // steps, the second time zone and the Pebble app's complications
 #define HAS_FCTX
 #include "fctx/fctx.h"
 #include "fctx/ffont.h"
@@ -39,6 +40,10 @@ static GRect bounds;
 static ClaySettings settings;
 static bool s_have_settings;   // false until this watch has settings of its own (see prv_load_settings)
 static struct tm s_now;
+#ifdef HAS_LINES
+static Readings s_readings;
+static int32_t s_steps = -1;   // today's, -1 = not available
+#endif
 
 static GFont s_icon_font;
 #ifdef HAS_BITMAP_TEXT
@@ -147,6 +152,50 @@ static const char *prv_slot_shows(int slot) {
     default:          return settings.PosLeft;
   }
 }
+
+#ifdef HAS_LINES
+// Steps, the second time zone and the Pebble app's complications: a line of text each, placed and
+// sized in the same way (prv_place_line)
+static bool prv_shows_steps(int slot) { return strcmp(prv_slot_shows(slot), "st") == 0; }
+static bool prv_shows_zone(int slot) { return strcmp(prv_slot_shows(slot), "tz") == 0; }
+static int prv_shows_app(int slot) {   // 1 - 5, or 0
+  const char *shows = prv_slot_shows(slot);
+  return shows[0] == 'p' && shows[1] >= '1' && shows[1] <= '0' + APP_TEXT_COUNT ? shows[1] - '0' : 0;
+}
+static bool prv_shows_line(int slot) { return prv_shows_steps(slot) || prv_shows_zone(slot) || prv_shows_app(slot); }
+static bool prv_any_line(void) {
+  for (int i = 0; i < SLOT_COUNT; i++) { if (prv_shows_line(i)) { return true; } }
+  return false;
+}
+
+typedef struct {
+  uint8_t role;      // its text size
+  uint8_t split;     // drawn on two lines, split at this space (1 = the first), or 0
+  uint8_t pct;       // drawn at this much of that size to fit
+  int16_t room;      // px it has to fit in
+  int16_t step;      // px between two lines
+} LineFit;
+static LineFit s_line[SLOT_COUNT];
+
+static void prv_load_readings(void) {
+  memset(&s_readings, 0, sizeof(s_readings));
+  s_readings.tz_offset = TZ_UNKNOWN;
+  if (persist_exists(READINGS_KEY)) { persist_read_data(READINGS_KEY, &s_readings, sizeof(s_readings)); }
+}
+
+// Reads the steps, if a position shows them. (Not while drawing: health calls are slow, and share
+// memory with it.)
+static void prv_read_steps(void) {
+#ifdef PBL_HEALTH
+  bool wanted = false;
+  for (int i = 0; i < SLOT_COUNT; i++) { wanted = wanted || prv_shows_steps(i); }
+  if (!wanted) { return; }
+  time_t start = time_start_of_today(), now = time(NULL);
+  bool available = health_service_metric_accessible(HealthMetricStepCount, start, now) & HealthServiceAccessibilityMaskAvailable;
+  s_steps = available ? (int32_t)health_service_sum_today(HealthMetricStepCount) : -1;
+#endif
+}
+#endif
 
 // ---------------------------------------------------------------------------------------------
 // Fonts
@@ -288,6 +337,74 @@ static void prv_date_text(int format, bool short_month, int weekday, int month, 
     default:             prv_weekday_text(weekday, out); break;
   }
 }
+
+#ifdef HAS_LINES
+// A time in the watch's clock style, with the settings for leading zeros
+static void prv_clock_text(int hour, int minute, bool am_pm, char *out) {
+  if (clock_is_24h_style()) {
+    snprintf(out, TEXT_MAX, settings.RemoveZero24h ? "%d:%02d" : "%02d:%02d", hour, minute);
+  } else {
+    int length = snprintf(out, TEXT_MAX, settings.AddZero12h ? "%02d:%02d" : "%d:%02d", hour % 12 ? hour % 12 : 12, minute);
+    if (am_pm) { snprintf(out + length, TEXT_MAX - length, hour < 12 ? " AM" : " PM"); }
+  }
+}
+
+// What a line says ("--" when there's nothing to show). widest: the longest it gets instead, so that
+// nothing moves or changes size with the steps or the time.
+static void prv_line_text(int slot, bool widest, char *out) {
+  int app = prv_shows_app(slot);
+  if (prv_shows_steps(slot)) {
+    int steps = widest && s_steps < 20000 ? 20000 : (int)s_steps;
+    char separator = settings.StepSeparator == 1 ? ',' : settings.StepSeparator == 2 ? '.' : 0;
+    if (settings.StepSeparator == 0) { separator = strncmp(prv_date_language(), "en", 2) == 0 ? ',' : '.'; }
+    if (steps < 0) {
+      strcpy(out, "--");
+    } else if (steps >= 1000 && separator) {
+      snprintf(out, TEXT_MAX, "%d%c%03d", steps / 1000, separator, steps % 1000);
+    } else {
+      snprintf(out, TEXT_MAX, "%d", steps);
+    }
+
+  } else if (prv_shows_zone(slot)) {
+    char clock[TEXT_MAX] = "--";
+    if (widest) {
+      snprintf(clock, sizeof(clock), settings.TZShowAMPM && !clock_is_24h_style() ? "00:00 PM" : "00:00");
+    } else if (s_readings.tz_offset != TZ_UNKNOWN) {
+      time_t there = time(NULL) + s_readings.tz_offset;
+      struct tm *t = gmtime(&there);
+      prv_clock_text(t->tm_hour, t->tm_min, settings.TZShowAMPM, clock);
+    }
+    snprintf(out, TEXT_MAX, settings.TZLabel[0] ? "%s %s" : "%s%s", settings.TZLabel, clock);
+
+  } else {
+    const char *text = s_readings.app[app - 1];
+    if (text[0] != 1) {
+      snprintf(out, TEXT_MAX, "%s", text[0] ? text : "--");
+      return;
+    }
+    time_t when = 0;   // a time: as a date when it's more than a day away
+    for (const char *c = text + 1; *c >= '0' && *c <= '9'; c++) { when = when * 10 + (*c - '0'); }
+    struct tm t = *localtime(&when);
+    int32_t away = when - time(NULL);
+    if (away > -SECONDS_PER_DAY && away < SECONDS_PER_DAY) {
+      prv_clock_text(t.tm_hour, t.tm_min, false, out);
+    } else {
+      prv_date_text(DATE_DAY_MONTH, true, t.tm_wday, t.tm_mon, t.tm_mday, 0, out);
+    }
+  }
+}
+
+// Cuts text in two at its nth space. Returns the second part, or NULL if it hasn't that many.
+static char *prv_split_line(char *text, int nth) {
+  for (char *c = text; nth > 0 && *c; c++) {
+    if (*c == ' ' && --nth == 0) {
+      *c = '\0';
+      return c + 1;
+    }
+  }
+  return NULL;
+}
+#endif
 
 // The weekday and day, closer together in Johnston: it's narrower, so the gap would look wide
 static int prv_date_x(const SlotLayout *l, bool day) {
@@ -454,9 +571,105 @@ static void prv_place_date(int slot, SlotLayout *l) {
   l->x = slot == SLOT_RIGHT ? half + from_middle : half - from_middle;
 }
 
+#ifdef HAS_LINES
+static int prv_square_root(int n) {
+  int root = 0;
+  while ((root + 1) * (root + 1) <= n) { root++; }
+  return root;
+}
+
+// How far left and right of the screen's middle a line can go, clear of the ticks and icons:
+// `half` is half its height and y its middle
+static int prv_line_reach(int slot, int y, int half) {
+  int w = bounds.size.w, h = bounds.size.h, reach = w / 2 - 2;
+  int away = (y > h / 2 ? y - h / 2 : h / 2 - y) + half;
+  if (PBL_IF_ROUND_ELSE(true, settings.ForegroundShape)) {
+    int radius = h / 2 - (settings.showMajorTick ? TICK_LENGTH : settings.showMinorTick ? TICK_LENGTH / 2 : 0) - 1;
+    int round = away < radius ? prv_square_root(radius * radius - away * away) - 1 : 0;
+    if (round < reach) { reach = round; }
+  } else if (settings.showMajorTick || settings.showMinorTick) {
+    int ticks = (settings.showMajorTick ? layout.major_w : layout.minor_w) - 1;
+    if (ticks < reach) { reach = ticks; }
+  }
+  // the icons, where they're either side of the bottom position
+  if (slot == SLOT_BOTTOM && settings.ShowBTQTIcons && y + half > layout.bt_y - 1 && y - half < layout.bt_y + 17) {
+    int left = w / 2 - (layout.bt_x + 9), right = layout.qt_x - 9 - w / 2;
+    if (left < reach) { reach = left; }
+    if (right < reach) { reach = right; }
+  }
+  return reach;
+}
+
+// Tries a line at a size, on one or two lines: how much of that size fits (%, up to 100)
+static int prv_try_line(int slot, SlotLayout *l, const char *text, int role, int split) {
+  LineFit *line = &s_line[slot];
+  char part[TEXT_MAX];
+  strcpy(part, text);
+  char *second = prv_split_line(part, split);
+  fixed_t wide = prv_width(slot, role, part);
+  if (second) {
+    fixed_t other = prv_width(slot, role, second);
+    if (other > wide) { wide = other; }
+  }
+  line->role = role;
+  line->split = split;
+  line->step = second ? layout.text_size[role] + 1 : 0;
+  int y = FIXED_TO_INT(prv_cap_middle(role, l->date_y, false));
+  int half = (layout.text_size[role] * 4 / 5 + line->step) / 2 + 1;
+  int reach = prv_line_reach(slot, y, half), middle = bounds.size.w / 2;
+  if (slot == SLOT_TOP || slot == SLOT_BOTTOM) {
+    line->room = 2 * reach;
+    l->x = middle;
+  } else {   // between the hand's centre and the ticks, as near its usual place as it can be
+    int inner = settings.CentreSize + 3, usual = layout.slot[slot].x - middle, width = FIXED_TO_INT(wide) + 1;
+    if (usual < 0) { usual = -usual; }
+    line->room = reach - inner;
+    if (width > line->room) { width = line->room; }
+    if (usual - width / 2 < inner) { usual = inner + width / 2; }
+    if (usual + width / 2 > reach) { usual = reach - width / 2; }
+    l->x = slot == SLOT_RIGHT ? middle + usual : middle - usual;
+  }
+  int width = FIXED_TO_INT(wide) + 1;
+  int pct = width <= line->room ? 100 : line->room > 0 ? line->room * 100 / width : 0;
+  line->pct = pct;
+  return pct;
+}
+
+// A line is drawn at the date's size if it fits, on one line or two, then at the logo's, then (on
+// colour watches: it breaks up on the others) a bit smaller still. Whatever's too long even then is
+// cut short as it's drawn.
+#define LINE_SMALLEST PBL_IF_COLOR_ELSE(85, 100)   // % of the logo's size
+static void prv_place_line(int slot, SlotLayout *l) {
+  char text[TEXT_MAX];
+  prv_line_text(slot, true, text);
+  // the best place to split it: the space that leaves the shortest longer half
+  int spaces = 0, best_split = 0, best_length = TEXT_MAX, length = strlen(text);
+  for (int i = 0; i < length; i++) {
+    if (text[i] != ' ') { continue; }
+    spaces++;
+    int longer = i > length - i - 1 ? i : length - i - 1;
+    if (longer < best_length) { best_length = longer; best_split = spaces; }
+  }
+  if (best_split && prv_shows_zone(slot) && settings.TZLabel[0]) { best_split = 1; }   // after the label
+  for (int role = ROLE_DATE; role <= ROLE_LOGO; role++) {
+    if (prv_try_line(slot, l, text, role, 0) == 100) { return; }
+    if (best_split && prv_try_line(slot, l, text, role, best_split) == 100) { return; }
+  }
+  int one = prv_try_line(slot, l, text, ROLE_LOGO, 0);
+  if (best_split && prv_try_line(slot, l, text, ROLE_LOGO, best_split) < one) { prv_try_line(slot, l, text, ROLE_LOGO, 0); }
+  if (s_line[slot].pct < LINE_SMALLEST) { s_line[slot].pct = LINE_SMALLEST; }
+}
+#endif
+
 static void prv_place_slot(int slot) {
   SlotLayout *l = &s_slot[slot];
   *l = layout.slot[slot];
+#ifdef HAS_LINES
+  if (prv_shows_line(slot)) {
+    prv_place_line(slot, l);
+    return;
+  }
+#endif
   if (strcmp(prv_slot_shows(slot), "dt") == 0) {
     prv_place_date(slot, l);
     return;
@@ -524,6 +737,19 @@ static bool prv_slot_box(int slot, SlotBox *box) {
     box->cy = prv_cap_middle(ROLE_DATE, l->date_y, false);
     box->left = box->right = (to - from) / 2;
     box->top = box->bottom = prv_cap_height(ROLE_DATE) / 2;
+    return true;
+  }
+  if (prv_shows_line(slot)) {
+    const LineFit *line = &s_line[slot];
+    char text[TEXT_MAX];
+    prv_line_text(slot, true, text);
+    char *second = prv_split_line(text, line->split);
+    fixed_t width = prv_text_width(line->role, text);
+    if (second) { width = prv_max(width, prv_text_width(line->role, second)); }
+    if (width > INT_TO_FIXED(line->room) * 100 / line->pct) { width = INT_TO_FIXED(line->room) * 100 / line->pct; }
+    box->cy = prv_cap_middle(line->role, l->date_y, false);
+    box->left = box->right = width / 2;
+    box->top = box->bottom = (prv_cap_height(line->role) + INT_TO_FIXED(line->step)) / 2;
     return true;
   }
   bool battery = prv_shows_battery(slot), logo = prv_shows_logo(slot);
@@ -599,8 +825,9 @@ static bool prv_box_fits(int slot, fixed_t l, fixed_t t, fixed_t r, fixed_t b) {
 static void prv_fit_slot(int slot) {
   SlotFit *fit = &s_fit[slot];
   int wanted = settings.SlotSize[slot];
-  *fit = (SlotFit) { .pct = wanted < 100 ? wanted : 100 };
-  if (!s_ffont || !prv_slot_box(slot, &s_box[slot]) || wanted <= 100) { return; }
+  int most = prv_shows_line(slot) ? s_line[slot].pct : 100;   // (a long line may already be smaller)
+  *fit = (SlotFit) { .pct = wanted < most ? wanted : most };
+  if (!s_ffont || !prv_slot_box(slot, &s_box[slot]) || wanted <= 100 || most < 100) { return; }
   SlotBox box = s_box[slot];
   bool sideways = slot == SLOT_LEFT || slot == SLOT_RIGHT;
   for (int pct = wanted; pct > 100; pct -= FIT_STEP) {
@@ -666,6 +893,35 @@ static void prv_draw_text(TextDraw *d, int role, const char *text, int x, int y,
 #endif
 }
 
+#ifdef HAS_LINES
+// Removes characters from the end (whole ones, and spaces left there) until it fits
+static void prv_cut_to_fit(int slot, char *text) {
+  const LineFit *line = &s_line[slot];
+  int length = strlen(text);
+  while (length > 0 && FIXED_TO_INT(prv_width(slot, line->role, text)) > line->room * 100 / line->pct) {
+    do { length--; } while (length > 0 && ((uint8_t)text[length] & 0xC0) == 0x80);
+    while (length > 0 && text[length - 1] == ' ') { length--; }
+    text[length] = '\0';
+  }
+}
+
+static void prv_draw_line(TextDraw *d) {
+  const LineFit *line = &s_line[d->slot];
+  const SlotLayout *l = &s_slot[d->slot];
+  GColor colour = COLOUR(DateColor, BWDateColor);
+  char text[TEXT_MAX];
+  prv_line_text(d->slot, false, text);
+  char *second = prv_split_line(text, line->split);
+  int y = second ? l->date_y - line->step / 2 : l->date_y;
+  if (second) {
+    prv_cut_to_fit(d->slot, second);
+    prv_draw_text(d, line->role, second, l->x, y + line->step, false, colour);
+  }
+  prv_cut_to_fit(d->slot, text);
+  prv_draw_text(d, line->role, text, l->x, y, false, colour);
+}
+#endif
+
 static void prv_draw_battery_line(TextDraw *d, int percent) {
   int x = s_slot[d->slot].x, y = s_slot[d->slot].line_y;
   int width = percent * layout.battery_line / 100;
@@ -686,6 +942,12 @@ static void prv_draw_slot(TextDraw *d, int percent) {
   const char *shows = prv_slot_shows(d->slot);
   char text[TEXT_MAX];
 
+#ifdef HAS_LINES
+  if (prv_shows_line(d->slot)) {
+    prv_draw_line(d);
+    return;
+  }
+#endif
   if (strcmp(shows, "hr") == 0) {
     prv_digits_text(text);
     prv_draw_text(d, ROLE_DIGITS, text, l->x, l->digits_y, true, COLOUR(HourDigitsColor, BWHourDigitsColor));
@@ -932,7 +1194,36 @@ static void prv_get_code(DictionaryIterator *iter, uint32_t key, char out[4]) { 
   if (t && t->type == TUPLE_CSTRING && t->length > 1) { messages_tuple_text(t, out, 4); }
 }
 
+#ifdef HAS_LINES
+// The second time zone's offset and the Pebble app's complications come in messages of their own.
+// True if this was one.
+static bool prv_readings_received(DictionaryIterator *iter) {
+  const uint32_t keys[APP_TEXT_COUNT] = { MESSAGE_KEY_AppText1, MESSAGE_KEY_AppText2, MESSAGE_KEY_AppText3,
+                                          MESSAGE_KEY_AppText4, MESSAGE_KEY_AppText5 };
+  bool any = false;
+  for (int i = 0; i < APP_TEXT_COUNT; i++) {
+    Tuple *t = dict_find(iter, keys[i]);
+    if (!t || t->type != TUPLE_CSTRING) { continue; }
+    messages_tuple_text(t, s_readings.app[i], sizeof(s_readings.app[i]));
+    any = true;
+  }
+  Tuple *offset_t = dict_find(iter, MESSAGE_KEY_TZOffset);
+  if (offset_t) {
+    s_readings.tz_offset = messages_tuple_int(offset_t);
+    any = true;
+  }
+  if (!any) { return false; }
+  persist_write_data(READINGS_KEY, &s_readings, sizeof(s_readings));
+  prv_update_layout();
+  layer_mark_dirty(s_text_layer);
+  return true;
+}
+#endif
+
 static void prv_inbox_received_handler(DictionaryIterator *iter, void *context) {
+#ifdef HAS_LINES
+  if (prv_readings_received(iter)) { return; }
+#endif
   // The phone's copy of the settings, sent once per watch after an update: only for a watch that
   // couldn't read its own
   if (dict_find(iter, MESSAGE_KEY_OnlyIfNew) && s_have_settings) { return; }
@@ -955,6 +1246,13 @@ static void prv_inbox_received_handler(DictionaryIterator *iter, void *context) 
   }
   Tuple *language_t = dict_find(iter, MESSAGE_KEY_DateLanguage);
   if (language_t) { messages_tuple_text(language_t, settings.DateLanguage, sizeof(settings.DateLanguage)); }
+
+#ifdef HAS_LINES
+  Tuple *label_t = dict_find(iter, MESSAGE_KEY_TZLabel);
+  if (label_t) { messages_tuple_text(label_t, settings.TZLabel, sizeof(settings.TZLabel)); }
+  prv_get_bool(iter, MESSAGE_KEY_TZShowAMPM, &settings.TZShowAMPM);
+  settings.StepSeparator = prv_int(iter, MESSAGE_KEY_StepSeparator, settings.StepSeparator, 0, 3);
+#endif
 
   prv_get_bool(iter, MESSAGE_KEY_ForegroundShape, &settings.ForegroundShape);
   prv_get_bool(iter, MESSAGE_KEY_DigitalHour, &settings.DigitalHour);
@@ -1008,6 +1306,9 @@ static void prv_inbox_received_handler(DictionaryIterator *iter, void *context) 
 #endif
 
   prv_save_settings();
+#ifdef HAS_LINES
+  prv_read_steps();
+#endif
   prv_update_layout();
   layer_mark_dirty(s_bg_layer);   // (Pebble redraws the whole window)
 }
@@ -1023,6 +1324,12 @@ static void prv_read_time(void) {
 
 static void prv_tick_handler(struct tm *tick_time, TimeUnits units_changed) {
   s_now = *tick_time;
+#ifdef HAS_LINES
+  if (prv_any_line()) {
+    prv_read_steps();
+    prv_update_layout();   // (a complication's time can turn into a date)
+  }
+#endif
   layer_mark_dirty(s_bg_layer);
 }
 
@@ -1039,6 +1346,9 @@ static void prv_window_load(Window *window) {
   bounds = layer_get_bounds(root);
 
   s_icon_font = fonts_load_custom_font(resource_get_handle(RESOURCE_ID_FONT_DRIPICONS_16));
+#ifdef HAS_LINES
+  prv_read_steps();
+#endif
   prv_update_layout();
 
   s_bg_layer = prv_add_layer(root, prv_bg_update_proc);
@@ -1070,6 +1380,9 @@ static void prv_window_unload(Window *window) {
 }
 
 static void prv_init(void) {
+#ifdef HAS_LINES
+  prv_load_readings();
+#endif
   prv_load_settings();
 
   s_window = window_create();

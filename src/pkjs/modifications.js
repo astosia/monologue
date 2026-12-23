@@ -738,7 +738,8 @@ module.exports = function(minified) {
 
     // What the preview shows: 9:50 (a single-figure hour, so the leading zero settings show),
     // Wednesday 30 September (week 40), 80% battery, both icons
-    var SAMPLE = { hour: 9, minute: 50, weekday: 3, month: 8, day: 30, week: 40, battery: 80, ampm: "AM" };
+    var SAMPLE = { hour: 9, minute: 50, weekday: 3, month: 8, day: 30, week: 40, battery: 80, ampm: "AM", steps: 6432 };
+    var APP_TEXTS = (config.meta && config.meta.userData && config.meta.userData.appTexts) || [];   // as the watch last got them
     // weekday.c's and month.c's names (date_names.json, through index.js), by language
     var DATE_NAMES = (config.meta && config.meta.userData && config.meta.userData.dates) || {};
     var WEEK_WORDS = { es: "SEM", fr: "SEM", pt: "SEM", it: "SETT", de: "KW", sv: "V", da: "UGE", no: "UKE", nb: "UKE", fi: "VK", nl: "WK" };
@@ -801,11 +802,17 @@ module.exports = function(minified) {
             inner: getIntVal("InnerCentreSize", L.inner_centre), end: getIntVal("BackSize", 4), endLength: getIntVal("BackLen", L.back_len)
         };
         m.shows = SLOT_NAMES.map(function(n, i) { return getVal("Pos" + n, ["lo", "ap", "dt", "hr"][i]); });
+        if (!m.scales) m.shows = m.shows.map(function(s) { return isLine(s) ? "em" : s; });   // (aplite hasn't got them)
+        m.zone = getVal("TimeZone", "UTC");
+        m.zoneLabel = String(getVal("TZLabel", "")).toUpperCase().slice(0, 3).trim();
+        m.zoneAmPm = getBoolVal("TZShowAMPM", false);
+        m.stepSeparator = getIntVal("StepSeparator", 0);
         m.sizes = SLOT_NAMES.map(function(n) { return m.scales ? getIntVal("Size" + n, 100) : 100; });
         m.logoText = String(getVal("LogoText", "monologue")).slice(0, 17);
         if (m.font === "J") m.logoText = m.logoText.toUpperCase();
         m.shadow = shadowOn || !m.background;   // (a gap round the hand would show on a pattern)
         m.is24h = preview24h;
+        m.zero = preview24h ? !getBoolVal("RemoveZero24h", false) : getBoolVal("AddZero12h", false);
         var zero = preview24h ? !getBoolVal("RemoveZero24h", false) : getBoolVal("AddZero12h", false);
         var hour = (zero && SAMPLE.hour < 10 ? "0" : "") + SAMPLE.hour;
         m.digits = m.digitalHour ? hour : (SAMPLE.minute < 10 ? "0" : "") + SAMPLE.minute;
@@ -904,12 +911,112 @@ module.exports = function(minified) {
         if (fromMiddle + halfWidth > outer) fromMiddle = outer - halfWidth;
         l[X] = slot === 1 ? half + fromMiddle : half - fromMiddle;
     };
+    // ---- Steps, the second time zone, the Pebble app's complications: a line of text each
+    var isLine = function(shows) { return /^(st|tz|p[1-5])$/.test(shows); };
+    var clockText = function(m, hour, minute, amPm) {   // prv_clock_text
+        var h = m.is24h ? hour : hour % 12 || 12;
+        return (m.zero && h < 10 ? "0" : "") + h + ":" + (minute < 10 ? "0" : "") + minute +
+               (amPm && !m.is24h ? (hour < 12 ? " AM" : " PM") : "");
+    };
+    // Minutes from this phone's time to the other zone's
+    var zoneMinutes = function(zone) {
+        var clock = function(options) {
+            var v = {};
+            options.hourCycle = "h23"; options.day = options.hour = options.minute = "numeric";
+            new Intl.DateTimeFormat("en-US", options).formatToParts(new Date()).forEach(function(p) { v[p.type] = parseInt(p.value, 10); });
+            return (v.hour % 24) * 60 + v.minute;
+        };
+        try { return clock({ timeZone: zone }) - clock({}); } catch (e) { return 0; }
+    };
+    var lineText = function(m, slot, widest) {   // prv_line_text
+        var shows = m.shows[slot];
+        if (shows === "st") {
+            var steps = widest ? 20000 : SAMPLE.steps, sep = ["", ",", ".", ""][m.stepSeparator];
+            if (m.stepSeparator === 0) sep = m.language === "en" ? "," : ".";
+            return Math.floor(steps / 1000) + sep + ("00" + steps % 1000).slice(-3);
+        }
+        if (shows === "tz") {
+            var there = (SAMPLE.hour * 60 + SAMPLE.minute + zoneMinutes(m.zone) + 2880) % 1440;
+            var time = widest ? (m.zoneAmPm && !m.is24h ? "00:00 PM" : "00:00") : clockText(m, Math.floor(there / 60), there % 60, m.zoneAmPm);
+            return (m.zoneLabel ? m.zoneLabel + " " : "") + time;
+        }
+        var text = APP_TEXTS[shows[1] - 1];
+        if (!text) return "APP " + shows[1];   // (not known until the watch has shown it)
+        if (text.charCodeAt(0) !== 1) return text;
+        var when = new Date(parseInt(text.slice(1), 10) * 1000);
+        if (Math.abs(when - Date.now()) < 86400000) return clockText(m, when.getHours(), when.getMinutes(), false);
+        return dateText(m, 2, true, when.getDay(), when.getMonth(), when.getDate(), 0);
+    };
+    var splitLine = function(text, nth) {   // prv_split_line: [text] or [first part, second part]
+        var words = text.split(" ");
+        return nth > 0 && words.length > nth ? [words.slice(0, nth).join(" "), words.slice(nth).join(" ")] : [text];
+    };
+    var lineReach = function(m, slot, y, half) {   // prv_line_reach
+        var reach = m.w / 2 - 2, away = Math.abs(y - m.h / 2) + half;
+        if (m.roundDial) {
+            var radius = m.h / 2 - (m.major ? 16 : m.minor ? 8 : 0) - 1;
+            reach = Math.min(reach, away < radius ? Math.floor(Math.sqrt(radius * radius - away * away)) - 1 : 0);
+        } else if (m.major || m.minor) reach = Math.min(reach, (m.major ? m.L.major_w : m.L.minor_w) - 1);
+        if (slot === 2 && m.icons && y + half > m.L.bt_y - 1 && y - half < m.L.bt_y + 17) {
+            reach = Math.min(reach, m.w / 2 - (m.L.bt_x + 9), m.L.qt_x - 9 - m.w / 2);
+        }
+        return reach;
+    };
+    var tryLine = function(m, slot, l, text, role, split) {   // prv_try_line
+        var line = m.line[slot], parts = splitLine(text, split), wide = 0;
+        parts.forEach(function(p) { wide = Math.max(wide, drawnWidth(m, slot, role, p)); });
+        line.role = role;
+        line.split = split;
+        line.step = parts.length > 1 ? m.L.text[role] + 1 : 0;
+        var y = idiv(capMiddle(m, role, l[DATE_Y], false), FIX);
+        var half = idiv(idiv(m.L.text[role] * 4, 5) + line.step, 2) + 1;
+        var reach = lineReach(m, slot, y, half), middle = m.w / 2, width = idiv(wide, FIX) + 1, wholeWidth = width;
+        if (slot === 0 || slot === 2) {
+            line.room = 2 * reach;
+            l[X] = middle;
+        } else {
+            var inner = m.centre + 3, usual = Math.abs(m.L.slot[slot][X] - middle);
+            line.room = reach - inner;
+            width = Math.min(width, line.room);
+            if (usual - idiv(width, 2) < inner) usual = inner + idiv(width, 2);
+            if (usual + idiv(width, 2) > reach) usual = reach - idiv(width, 2);
+            l[X] = slot === 1 ? middle + usual : middle - usual;
+        }
+        line.pct = wholeWidth <= line.room ? 100 : line.room > 0 ? idiv(line.room * 100, wholeWidth) : 0;
+        return line.pct;
+    };
+    var placeLine = function(m, slot, l) {   // prv_place_line
+        var line = m.line[slot] = {}, text = lineText(m, slot, true);
+        var spaces = 0, split = 0, best = 20;
+        for (var i = 0; i < text.length; i++) {
+            if (text[i] !== " ") continue;
+            spaces++;
+            var longer = Math.max(i, text.length - i - 1);
+            if (longer < best) { best = longer; split = spaces; }
+        }
+        if (split && m.shows[slot] === "tz" && m.zoneLabel) split = 1;
+        for (var role = ROLE.date; role <= ROLE.logo; role++) {
+            if (tryLine(m, slot, l, text, role, 0) === 100) return;
+            if (split && tryLine(m, slot, l, text, role, split) === 100) return;
+        }
+        var one = tryLine(m, slot, l, text, ROLE.logo, 0);
+        if (split && tryLine(m, slot, l, text, ROLE.logo, split) < one) tryLine(m, slot, l, text, ROLE.logo, 0);
+        line.pct = Math.max(line.pct, m.bw ? 100 : 85);
+    };
+    var cutToFit = function(m, slot, text) {   // prv_cut_to_fit
+        var line = m.line[slot];
+        while (text && idiv(drawnWidth(m, slot, line.role, text), FIX) > idiv(line.room * 100, line.pct)) text = text.slice(0, -1).replace(/ +$/, "");
+        return text;
+    };
+
     // A battery or logo on its own goes to the middle of its position (prv_place_slot)
     var placeSlots = function(m) {
         m.dateRole = [];
         m.shortMonth = [];
+        m.line = [];
         m.slot = m.L.slot.map(function(fixed, slot) {
             var l = fixed.slice();
+            if (isLine(m.shows[slot])) { placeLine(m, slot, l); return l; }
             if (m.shows[slot] === "dt") { placeDate(m, slot, l); return l; }
             if (showsBattery(m, slot) === showsLogo(m, slot)) return l;
             var e = batteryLogoExtent(m, slot, l);
@@ -944,6 +1051,15 @@ module.exports = function(minified) {
             box.cy = capMiddle(m, ROLE.date, l[DATE_Y], false);
             box.left = box.right = idiv(to - from, 2);
             box.top = box.bottom = idiv(capHeight(m, ROLE.date), 2);
+            return box;
+        }
+        if (isLine(shows)) {
+            var line = m.line[slot], wide = 0;
+            splitLine(lineText(m, slot, true), line.split).forEach(function(t) { wide = Math.max(wide, textWidth(m, line.role, t)); });
+            wide = Math.min(wide, idiv(line.room * FIX * 100, line.pct));
+            box.cy = capMiddle(m, line.role, l[DATE_Y], false);
+            box.left = box.right = idiv(wide, 2);
+            box.top = box.bottom = idiv(capHeight(m, line.role) + line.step * FIX, 2);
             return box;
         }
         var battery = showsBattery(m, slot), logo = showsLogo(m, slot);
@@ -985,8 +1101,8 @@ module.exports = function(minified) {
         return !(m.icons && (hitsIcon(L.bt_x, L.bt_y, l, t, r, b) || hitsIcon(L.qt_x, L.qt_y, l, t, r, b)));
     };
     var fitSlot = function(m, slot, box) {
-        var wanted = m.sizes[slot];
-        if (wanted <= 100 || !box) return { pct: Math.min(wanted, 100), dx: 0, dy: 0 };
+        var wanted = m.sizes[slot], most = m.line[slot] ? m.line[slot].pct : 100;
+        if (wanted <= 100 || most < 100 || !box) return { pct: Math.min(wanted, most), dx: 0, dy: 0 };
         var sideways = slot === 1 || slot === 3;
         for (var pct = wanted; pct > 100; pct -= 5) {
             for (var i = 0; i <= 32; i++) {
@@ -1082,7 +1198,11 @@ module.exports = function(minified) {
         if (!box) return;
         var fit = fitSlot(m, slot, box);
         var text = function(role, t, x, y, fromMiddle, colour) { drawText(ctx, m, slot, fit, box, role, t, x, y, fromMiddle, colour); };
-        if (shows === "hr") {
+        if (isLine(shows)) {
+            var line = m.line[slot], parts = splitLine(lineText(m, slot, false), line.split);
+            var first = parts.length > 1 ? l[DATE_Y] - idiv(line.step, 2) : l[DATE_Y];
+            parts.forEach(function(t, i) { text(line.role, cutToFit(m, slot, t), l[X], first + i * line.step, false, c.text); });
+        } else if (shows === "hr") {
             text(ROLE.digits, m.digits, l[X], l[DIGITS_Y], true, c.digits);
         } else if (shows === "ap" && !m.is24h) {   // (the watch hides it on a 24h clock)
             text(ROLE.battery, SAMPLE.ampm, l[X], l[AMPM_Y], true, c.digits);
@@ -1166,9 +1286,10 @@ module.exports = function(minified) {
         "DigitalHour", "ForegroundShape", "PosTop", "PosRight", "PosBottom", "PosLeft", "SizeTop", "SizeRight", "SizeBottom", "SizeLeft",
         "DateTop", "DateRight", "DateBottom", "DateLeft", "DateLanguage",
         "AddZero12h", "RemoveZero24h", "EnableBattery", "EnableBatteryLine", "LogoText", "showMajorTick", "showMinorTick", "MinorTickCount",
-        "HandThickness", "CentreSize", "InnerCentreSize", "BackSize", "BackLen", "ShowBTQTIcons", "BackgroundStyle"].concat(PIC_KEYS, CUSTOM_COLOUR_KEYS);
+        "HandThickness", "CentreSize", "InnerCentreSize", "BackSize", "BackLen", "ShowBTQTIcons", "BackgroundStyle",
+        "TimeZone", "TZLabel", "TZShowAMPM", "StepSeparator"].concat(PIC_KEYS, CUSTOM_COLOUR_KEYS);
     // Text boxes to redraw on as the user types (they only send 'change' on losing focus)
-    var PREVIEW_TYPED_KEYS = ["LogoText"];
+    var PREVIEW_TYPED_KEYS = ["LogoText", "TZLabel"];
 
     var previewFontsReady = null;
     var loadPreviewFonts = function() {
@@ -1731,6 +1852,75 @@ module.exports = function(minified) {
     // =================================================================
     // FACE: the face's own show/hide rules go here, each run once at build and on 'change'.
     // =================================================================
+    // The second time zone's search box. Shows every zone that has all the words typed, in its name or
+    // its country's; only one picked (or typed in full) is kept.
+    var TIME_ZONES = (config.meta && config.meta.userData && config.meta.userData.timeZones) || [];
+    var plain = function(text) {
+        text = String(text).toLowerCase().replace(/_/g, " ");
+        return text.normalize ? text.normalize("NFD").replace(/[\u0300-\u036f]/g, "") : text;
+    };
+    var findZones = function(typed) {
+        var words = plain(typed).split(/[\s,]+/).filter(function(w) { return w; });
+        var whole = [], starts = [], rest = [];   // the best matches first: the first word typed as a whole word, or starting one
+        TIME_ZONES.forEach(function(zone) {
+            var text = plain(zone.join(" "));
+            if (!words.every(function(w) { return text.indexOf(w) >= 0; })) return;
+            text = " " + text.replace(/[\/,()]+/g, " ") + " ";
+            var first = words[0] || "";
+            (text.indexOf(" " + first + " ") >= 0 ? whole : text.indexOf(" " + first) >= 0 ? starts : rest).push(zone);
+        });
+        return whole.concat(starts, rest);
+    };
+    var initTimeZone = function() {
+        var item = config.getItemByMessageKey("TimeZone"), input = inputOf(item);
+        if (!input || !TIME_ZONES.length) return;
+        var kept = item.get();
+        var box = document.createElement("ul");
+        box.className = "zone-list";
+        box.style.cssText = "position:absolute;top:100%;left:0;right:0;z-index:1000;list-style:none;margin:0;padding:0;" +
+            "background:#333;color:#fff;border:1px solid #767676;border-radius:0.25rem;max-height:14rem;overflow-y:auto;display:none";
+        input.parentNode.style.position = "relative";
+        input.parentNode.insertBefore(box, input.nextSibling);
+        ["autocapitalize", "autocorrect", "spellcheck"].forEach(function(a) { input.setAttribute(a, a === "spellcheck" ? "false" : "off"); });
+        var keep = function(zone) {
+            kept = zone;
+            item.set(zone);
+        };
+        var show = function(typed) {
+            box.innerHTML = "";
+            var found = findZones(typed);
+            found.forEach(function(zone) {
+                var row = document.createElement("li");
+                row.style.cssText = "padding:0.5rem 0.6rem;cursor:pointer;border-bottom:1px solid #484848";
+                row.textContent = zone[0].replace(/_/g, " ") + (zone[1] ? " (" + zone[1] + ")" : "");
+                row.addEventListener("mousedown", function(e) {   // (before the box loses focus)
+                    e.preventDefault();
+                    keep(zone[0]);
+                    input.blur();
+                });
+                box.appendChild(row);
+            });
+            if (!found.length) {
+                var none = document.createElement("li");
+                none.style.cssText = "padding:0.5rem 0.6rem;color:#aaa";
+                none.textContent = "No time zone matches";
+                box.appendChild(none);
+            }
+            box.scrollTop = 0;
+            box.style.display = "block";
+        };
+        box.addEventListener("click", function(e) { e.preventDefault(); });   // (it's inside the box's label, which would focus it again)
+        input.addEventListener("focus", function() { input.select(); show(""); });
+        input.addEventListener("input", function() { show(input.value); });
+        input.addEventListener("blur", function() {
+            box.style.display = "none";
+            if (input.value === kept) return;
+            var typed = plain(input.value).trim();
+            var whole = TIME_ZONES.filter(function(zone) { return plain(zone[0]) === typed; })[0];
+            keep(whole ? whole[0] : kept);   // anything else goes back to the last one picked
+        });
+    };
+
     var initFaceRules = function() {
         // [ the settings it depends on, the rule ]
         var rules = [
@@ -1748,6 +1938,15 @@ module.exports = function(minified) {
                 setVisible(config.getItemByMessageKey("Date" + name), getVal("Pos" + name, "em") === "dt");
             }]);
         });
+        // what steps, the second time zone and the Pebble app's complications need, while a position shows them
+        var positions = SLOT_NAMES.map(function(n) { return "Pos" + n; });
+        rules.push([positions, function() {
+            var shown = positions.map(function(key) { return getVal(key, "em"); });
+            var any = function(pattern) { return shown.some(function(s) { return pattern.test(s); }); };
+            ["TimeZone", "TZLabel", "TZShowAMPM"].forEach(function(key) { setVisible(config.getItemByMessageKey(key), any(/^tz$/)); });
+            setVisible(config.getItemByMessageKey("StepSeparator"), any(/^st$/));
+            setVisible(config.getItemById("APP_HELP"), any(/^p[1-5]$/));
+        }]);
         rules.forEach(function(rule) {
             rule[0].forEach(function(key) {
                 var item = config.getItemByMessageKey(key);
@@ -1760,6 +1959,7 @@ module.exports = function(minified) {
     config.on(config.EVENTS.AFTER_BUILD, function() {
         try { sliderLikeIOS(); } catch (e) { console.log('sliders: ' + e); }
         initFaceRules();
+        try { initTimeZone(); } catch (e) { console.log('time zone: ' + e); }
         try { initBackgrounds(); } catch (e) { console.log('backgrounds: ' + e); }
         THEME_SELECT_KEYS.forEach(function(key) {
             var item = config.getItemByMessageKey(key);

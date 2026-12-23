@@ -5,6 +5,7 @@ var messageKeys = require('message_keys');
 var messages = require('./messages')(messageKeys);
 var THEMES = require('./themes');
 var BACKGROUND_MAPS = require('./background_maps.json');
+var TIME_ZONES = require('./time_zones.json');
 
 var BACKGROUND_STYLES = require('./background_styles.json').styles;
 // The settings page gets the themes and the watch's own fonts (for its preview) with it
@@ -56,8 +57,18 @@ function migrate(settings) {
       }
     });
   }
+  if (isAplite()) {
+    Object.keys(DEFAULT_POSITIONS).forEach(function(key) {
+      if (/^(st|tz|p[1-5])$/.test(settings[key])) { settings[key] = DEFAULT_POSITIONS[key]; }
+    });
+  }
   return settings;
 }
+
+// What only the newer watches can show. A Pebble / Pebble Steel that starts from another watch's
+// settings gets the position's default instead
+var DEFAULT_POSITIONS = { PosTop: 'lo', PosRight: 'ap', PosBottom: 'dt', PosLeft: 'hr' };
+function isAplite() { return watchSettings.platform() === 'aplite'; }
 
 // Each watch's settings, kept apart on the phone
 var watchSettings = require('./watch_settings')(clay, {
@@ -94,7 +105,8 @@ var themes = require('./colour_themes')({
 });
 
 // Settings only the phone uses, and ones each kind of watch has no use for
-var PHONE_ONLY_KEYS = themes.phoneOnlyKeys().concat(['PreviewPlatformOverride', 'PicColorMemory']);
+var PHONE_ONLY_KEYS = themes.phoneOnlyKeys().concat(['PreviewPlatformOverride', 'PicColorMemory', 'TimeZone']);
+var NOT_APLITE_KEYS = ['TZLabel', 'TZShowAMPM', 'StepSeparator'];
 var COLOUR_KEYS = ['ShadowOn', 'BackgroundColor1', 'MinuteHandShadowColor', 'MajorTickColor', 'MinorTickColor',
                    'HourDigitsColor', 'MinutesHandColor', 'DateColor', 'BatteryLineColor', 'BTQTColor', 'BackgroundStyle',
                    'PicColor1', 'PicColor2', 'PicColor3', 'PicColor4'];
@@ -102,8 +114,19 @@ var BW_KEYS = ['BWShadowOn', 'BWBackgroundColor1', 'BWMinuteHandShadowColor', 'B
                'BWHourDigitsColor', 'BWDateColor', 'BWBTQTColor'];
 function forThisWatch(dict) {
   messages.strip(dict, PHONE_ONLY_KEYS);
+  if (isAplite()) { messages.strip(dict, NOT_APLITE_KEYS); }
   return messages.strip(dict, themes.isBW() ? COLOUR_KEYS : BW_KEYS);
 }
+
+// The second time zone and the Pebble app's complications
+var PREVIEW_FONTS = require('./preview_fonts.json');
+var readings = require('./readings')({
+  messageKeys: messageKeys,
+  messages: messages,
+  // (the preview's fonts are the watch's, so they have the same characters)
+  characters: { '1': Object.keys(PREVIEW_FONTS.C.glyphs).join(''), '2': Object.keys(PREVIEW_FONTS.J.glyphs).join('') }
+});
+function updateReadings() { readings.update(watchSettings.current(), isAplite()); }
 
 // ---- Events ---------------------------------------------------------------------------------------
 
@@ -111,6 +134,8 @@ Pebble.addEventListener('showConfiguration', function() {
   watchSettings.beforeOpen();
   // (the preview's copies of the patterns are most of the page's size, and only colour watches show them)
   clay.meta.userData.backgroundMaps = themes.isBW() ? {} : BACKGROUND_MAPS;
+  clay.meta.userData.appTexts = readings.texts();
+  clay.meta.userData.timeZones = isAplite() ? [] : TIME_ZONES;
   Pebble.openURL(clay.generateUrl());
 });
 
@@ -135,6 +160,8 @@ function sendSettings(dict, onlyIfNew) {
   themes.applyTo(dict);
   var logo = messageKeys.LogoText;
   if (dict[logo] !== undefined) { dict[logo] = messages.watchText(dict[logo], 17); }   // (the watch's buffer)
+  var label = messageKeys.TZLabel;
+  if (dict[label] !== undefined) { dict[label] = readings.forWatch(String(dict[label])).slice(0, 3).trim(); }
   forThisWatch(dict);
   if (onlyIfNew) { dict[messageKeys.OnlyIfNew] = 1; }
   messages.send(dict, function(ok) { if (ok) { localStorage.setItem(copySentKey(), '1'); } });
@@ -143,9 +170,15 @@ function sendSettings(dict, onlyIfNew) {
 Pebble.addEventListener('webviewclosed', function(e) {
   if (!e || !e.response) { return; }   // closed without saving
   sendSettings(watchSettings.afterSave(e.response));
+  updateReadings();
 });
 
 Pebble.addEventListener('ready', function() {
+  sendWhatChanged();
+  updateReadings();   // (after the settings, which the watch may need first)
+});
+
+function sendWhatChanged() {
   if (sendCopyOnce()) { return; }
   // Settings saved before 3.0.0 were shared by every watch on this phone, so they may be another
   // watch's: leave this one's colours as they are until its settings are next saved
@@ -154,4 +187,4 @@ Pebble.addEventListener('ready', function() {
   if (!own && Object.keys(saved).length) { return; }
   // A theme's colours changed in this version, or a new install: the watch gets them, once
   themes.sendIfChanged(function(dict, onDone) { messages.send(forThisWatch(dict), onDone); });
-});
+}

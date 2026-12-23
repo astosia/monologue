@@ -1,7 +1,7 @@
 {
   "name": "monologue",
   "author": "astosia",
-  "version": "3.1.0",
+  "version": "3.2.0",
   "keywords": [
     "pebble",
     "watchface",
@@ -23,6 +23,34 @@
     "displayName": "monologue",
     "uuid": "59daebe7-5e44-4e1c-a637-30c270509e0d",
     "sdkVersion": "3",
+    "manifestVersion": 2,
+    "usesPermissions": [
+      {
+        "name": "Health",
+        "reason": "To show your steps, if you choose them for a position",
+        "required": false
+      },
+      {
+        "name": "Location",
+        "reason": "To show a Pebble app complication that depends on where you are (e.g. the weather), if you choose one",
+        "required": false
+      },
+      {
+        "name": "Calendar",
+        "reason": "To show a calendar complication (e.g. your next event) from the Pebble app, if you choose one",
+        "required": false
+      },
+      {
+        "name": "ReadMusic",
+        "reason": "To show what's playing from the Pebble app's complications, if you choose it",
+        "required": false
+      },
+      {
+        "name": "ReadWatchSettings",
+        "reason": "To show a watch setting from the Pebble app's complications, if you choose one",
+        "required": false
+      }
+    ],
     "enableMultiJS": true,
     "targetPlatforms": [
       "aplite",
@@ -37,7 +65,8 @@
       "watchface": true
     },
     "capabilities": [
-      "configurable"
+      "configurable",
+      "health"
     ],
     "messageKeys": [
       "PosLeft",
@@ -86,6 +115,16 @@
       "DateBottom",
       "DateLeft",
       "DateLanguage",
+      "TimeZone",
+      "TZLabel",
+      "TZShowAMPM",
+      "TZOffset",
+      "StepSeparator",
+      "AppText1",
+      "AppText2",
+      "AppText3",
+      "AppText4",
+      "AppText5",
       "SizeTop",
       "SizeRight",
       "SizeBottom",

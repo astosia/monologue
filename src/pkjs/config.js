@@ -9,25 +9,28 @@ function themeOptions(set, kind) {
   return list.concat([{ "label": "Custom colours", "value": "cu" }]);
 }
 
+var SHOWS = [
+  { "label": "Empty", "value": "em" },
+  { "label": "Time Digits", "value": "hr" },
+  { "label": "AM/PM marker", "value": "ap" },
+  { "label": "Date", "value": "dt" },
+  { "label": "Battery & Logo", "value": "lo" },
+  { "label": "Battery", "value": "ba" },
+  { "label": "Logo", "value": "lg" }
+];
+var SHOWS_MORE = SHOWS.concat([   // (not on aplite)
+  { "label": "Steps", "value": "st" },
+  { "label": "Second time zone", "value": "tz" }
+], [1, 2, 3, 4, 5].map(function(n) { return { "label": "Pebble app complication " + n, "value": "p" + n }; }));
+
 // One of the four positions: what it shows, its date's format (only while it shows the date), and
 // its size (not on aplite, whose fonts can't scale)
 function position(name, posKey, dateKey, sizeKey, shows) {
   return [
-    {
-      "type": "select",
-      "messageKey": posKey,
-      "label": name,
-      "defaultValue": shows,
-      "options": [
-        { "label": "Empty", "value": "em" },
-        { "label": "Time Digits", "value": "hr" },
-        { "label": "AM/PM marker", "value": "ap" },
-        { "label": "Date", "value": "dt" },
-        { "label": "Battery & Logo", "value": "lo" },
-        { "label": "Battery", "value": "ba" },
-        { "label": "Logo", "value": "lg" }
-      ]
-    },
+    { "type": "select", "messageKey": posKey, "label": name, "defaultValue": shows, "options": SHOWS_MORE,
+      "capabilities": ["NOT_PLATFORM_APLITE"] },
+    { "type": "select", "messageKey": posKey, "label": name, "defaultValue": shows, "options": SHOWS,
+      "capabilities": ["PLATFORM_APLITE"] },
     {
       "type": "select",
       "messageKey": dateKey,
@@ -129,7 +132,28 @@ module.exports = [
     ].concat(position("Top", "PosTop", "DateTop", "SizeTop", "lo"),
              position("Right", "PosRight", "DateRight", "SizeRight", "ap"),
              position("Bottom", "PosBottom", "DateBottom", "SizeBottom", "dt"),
-             position("Left", "PosLeft", "DateLeft", "SizeLeft", "hr"))
+             position("Left", "PosLeft", "DateLeft", "SizeLeft", "hr"), [
+      // Each only shows while a position uses it (initFaceRules in modifications.js)
+      { "type": "text", "id": "APP_HELP", "capabilities": ["NOT_PLATFORM_APLITE"],
+        "defaultValue": "Pebble app complications 1 to 5 are the ones you've listed in the Pebble app, under Plugins > Complications, in the same order. They need Pebble app 2.0 or later." },
+      // (a search box: initTimeZone in modifications.js)
+      { "type": "input", "messageKey": "TimeZone", "label": "Second time zone", "defaultValue": "UTC",
+        "description": "Start typing a city, region or country, then pick from the list",
+        "capabilities": ["NOT_PLATFORM_APLITE"] },
+      { "type": "input", "messageKey": "TZLabel", "label": "Second time zone label", "defaultValue": "",
+        "description": "Up to 3 letters before the time, e.g. NYC. Blank for the time only",
+        "attributes": { "maxlength": 3 }, "capabilities": ["NOT_PLATFORM_APLITE"] },
+      toggle("TZShowAMPM", "Second time zone AM/PM", false,
+             { "description": "On a 12-hour clock", "capabilities": ["NOT_PLATFORM_APLITE"] }),
+      { "type": "select", "messageKey": "StepSeparator", "label": "Steps thousands separator", "defaultValue": "0",
+        "capabilities": ["NOT_PLATFORM_APLITE"],
+        "options": [
+          { "label": "Automatic (from the date language)", "value": "0" },
+          { "label": "Comma (8,432)", "value": "1" },
+          { "label": "Dot (8.432)", "value": "2" },
+          { "label": "None (8432)", "value": "3" }
+        ] }
+    ])
   },
   {
     "type": "section",

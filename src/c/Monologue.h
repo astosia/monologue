@@ -6,6 +6,7 @@
 #define OLD_SETTINGS_KEY 125
 #define OLD_SETTINGS_SIZE 101  // what 2.1 saved: this struct up to ForegroundShape. 2.2 and 2.3 saved more.
 #define PHONE_LOST_KEY 301   // when the phone went away (0 = it's here), for the reconnect buzz
+#define READINGS_KEY 302     // what the phone last sent for the time zone and the Pebble app's complications
 
 #define FONT_CONTHRAX 1      // settings.Font (1 was the only value before 3.0.0)
 #define FONT_JOHNSTON 2
@@ -26,7 +27,9 @@
 // That's why a few fields nothing uses any more are still here, marked "unused".
 typedef struct ClaySettings {
   char PosLeft[4];              // what each position shows: "hr" time digits, "ap" AM/PM, "dt" date,
-  char PosRight[4];             // "lo" battery and logo, "ba" battery, "lg" logo, "em" empty
+  char PosRight[4];             // "lo" battery and logo, "ba" battery, "lg" logo, "em" empty. Since 3.2.0
+                                // (not aplite): "st" steps, "tz" second time zone, "p1" - "p5" the
+                                // Pebble app's complications
   char PosTop[4];
   char PosBottom[4];
   bool EnableDate;              // unused since 3.0.0 (now a position showing it, or not)
@@ -84,4 +87,17 @@ typedef struct ClaySettings {
   // ---- added in 3.1.0 ----
   uint8_t BackgroundStyle;      // 0 flat, or a pattern (backgrounds.c). Colour watches only
   GColor PicColor[4];           // the pattern's colours
+  // ---- added in 3.2.0 ----
+  char TZLabel[8];              // up to three letters before the second time zone's time, or none
+  bool TZShowAMPM;              // (with a 12-hour clock)
+  uint8_t StepSeparator;        // steps' thousands: 0 by the date language, 1 ",", 2 ".", 3 none
 } __attribute__((__packed__)) ClaySettings;
+
+// Kept apart from the settings: the phone sends these by themselves, whenever they change
+#define APP_TEXT_COUNT 5
+#define TZ_UNKNOWN 99999
+typedef struct {
+  char app[APP_TEXT_COUNT][16];   // the Pebble app's complications 1 - 5 as text, "" for nothing. A time
+                                  // is "\x01" and its seconds since 1970, to show in the watch's clock style
+  int32_t tz_offset;              // the second time zone's seconds from UTC, or TZ_UNKNOWN
+} Readings;
