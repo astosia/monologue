@@ -1,84 +1,67 @@
 #pragma once
 #include <pebble.h>
 
-// #define MODEL_COUNT 9
-#define SETTINGS_KEY 125
+// 125 was used up to 2.3.0 (and 126-129 are left alone in case a version used them)
+#define SETTINGS_KEY 300
+#define OLD_SETTINGS_KEY 125
+#define OLD_SETTINGS_SIZE 101  // what 2.1 saved: this struct up to ForegroundShape. 2.2 and 2.3 saved more.
+#define PHONE_LOST_KEY 301   // when the phone went away (0 = it's here), for the reconnect buzz
 
-// typedef struct DialSpec {
-//   GPoint markers[12];
-// //  GPoint logo;
-// //  GPoint model;
-//   GPoint date_box;
-//   GPoint date1;
-//   GPoint date2;
-//   GPoint date_single;
+#define FONT_CONTHRAX 1      // settings.Font (1 was the only value before 3.0.0)
+#define FONT_JOHNSTON 2
 
-//   GSize marker_size;
-//   GSize digit_size;
-// //  GSize logo_size;
-// //  GSize model_size;
-//   GSize date_box_size;
+// Date formats, as Tangent's
+#define DATE_WEEKDAY_DAY 0     // WED 30
+#define DATE_MONTH_DAY 1       // SEP 30
+#define DATE_DAY_MONTH 2       // 30 SEP
+#define DATE_DAY 3             // 9
+#define DATE_DAY2 4            // 09
+#define DATE_WEEK 5            // WK 40, KW 40... (ISO: weeks start on Monday, week 1 has the first Thursday)
+#define DATE_WEEKDAY 6         // WED
+#define DATE_MONTH 7           // SEP
+#define DATE_LAST DATE_MONTH
 
-//   uint32_t marker_res;
-//   uint32_t digit_res;
-// //  uint32_t logo_res;
-// //  uint32_t models_res;
-//   uint32_t date_box_res;
-// } __attribute__((__packed__)) DialSpec;
-
-// enum DialType {
-//   FONT1,
-//   FONT2,
-//   FONT3,
-//   FONT1_ROUND,
-//   FONT2_ROUND,
-//   FONT3_ROUND
-// };
-
+// Saved whole under SETTINGS_KEY. Only ever ADD fields at the end (and fill them in for older
+// saves in prv_load_settings): removing or moving one would mix up everyone's saved settings.
+// That's why a few fields nothing uses any more are still here, marked "unused".
 typedef struct ClaySettings {
-  //bool EnableSecondsHand;
-  //bool EnableSecondsAlways;
-  //int SecondsVisibleTime;
-  char PosLeft[4];
-  char PosRight[4];
+  char PosLeft[4];              // what each position shows: "hr" time digits, "ap" AM/PM, "dt" date,
+  char PosRight[4];             // "lo" battery and logo, "ba" battery, "lg" logo, "em" empty
   char PosTop[4];
   char PosBottom[4];
-  bool EnableDate;
+  bool EnableDate;              // unused since 3.0.0 (now a position showing it, or not)
   bool EnableBattery;
   bool EnableBatteryLine;
-  bool EnableLogo;
+  bool EnableLogo;              // unused since 3.0.0 (the same)
   char LogoText[18];
-  bool VibeOn;
+  bool VibeOn;                  // unused since 3.0.0 (now VibeMode)
   bool AddZero12h;
   bool RemoveZero24h;
-  bool showlocalAMPM;
+  bool showlocalAMPM;           // unused
   bool showMinorTick;
   bool showMajorTick;
   bool DigitalHour;
-//  bool EnablePebbleLogo;
-//  bool EnableWatchModel;
-//  bool DigitalWatch;
   int Font;
   int CentreSize;
   int InnerCentreSize;
   int HandThickness;
   int BackSize;
   int BackLen;
-  char BWThemeSelect[4];
-  char ThemeSelect[4];
+  char BWThemeSelect[4];        // unused since 3.0.0: themes are on the phone (src/pkjs/themes.js)
+  char ThemeSelect[4];          // unused since 3.0.0
   GColor BackgroundColor1;
   GColor MinuteHandShadowColor;
-  GColor TextColor1;
+  GColor TextColor1;            // unused
   GColor MinorTickColor;
-  GColor TextColor3;
+  GColor TextColor3;            // unused
   GColor MajorTickColor;
   GColor DateColor;
   GColor BWDateColor;
   GColor HourDigitsColor;
-  GColor HoursHandBorderColor;
+  GColor HoursHandBorderColor;  // unused
   GColor MinutesHandColor;
-  GColor MinutesHandBorderColor;
-  GColor SecondsHandColor;
+  GColor MinutesHandBorderColor;// unused
+  GColor SecondsHandColor;      // unused
   GColor BatteryLineColor;
   GColor BWBackgroundColor1;
   GColor BWMinuteHandShadowColor;
@@ -89,5 +72,13 @@ typedef struct ClaySettings {
   GColor BWBTQTColor;
   bool BWShadowOn;
   bool ShadowOn;
-  bool ForegroundShape;
+  bool ForegroundShape;         // true = round dial, false = rectangular (rectangular watches only)
+  // ---- added in 3.0.0 ----
+  uint8_t SlotSize[4];          // each position's size in percent: top, right, bottom, left
+  char VibeMode[4];             // disconnect buzz: "0" respects Quiet Time, "1" always, "2" never
+  bool ReconnectBuzz;
+  bool ShowBTQTIcons;
+  uint8_t MinorTickCount;       // 60 (one a minute), 48 or 24 (every 15 or 30 minutes, for an hour hand)
+  uint8_t DateFormat[4];        // each position's date (DATE_...): top, right, bottom, left
+  char DateLanguage[6];         // "auto" (the watch's), or a locale: "fr_FR"
 } __attribute__((__packed__)) ClaySettings;

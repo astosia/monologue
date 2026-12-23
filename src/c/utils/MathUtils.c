@@ -23,36 +23,20 @@ uint32_t isqrt(uint32_t n) {
   return root;
 }
 
-// Distance between two points.
-uint32_t two_point_distance(uint32_t x1, uint32_t y1, uint32_t x2, uint32_t y2) {
-  return isqrt(((x2 - x1) * (x2 - x1) + (y2 - y1) * (y2-y1)));
-}
-
 GPoint add_points(GPoint a, GPoint b) {
   return GPoint(a.x + b.x, a.y + b.y);
 }
 
-<<<<<<< HEAD
-// Converts an angle and a distance to a cartesian point.
-GPoint polar_to_point(int angle, int distance) {
-  int x = distance * ((double)cos_lookup(DEG_TO_TRIGANGLE(angle)) / ((double)TRIG_MAX_ANGLE));
-  int y = distance * ((double)sin_lookup(DEG_TO_TRIGANGLE(angle)) / ((double)TRIG_MAX_ANGLE));
-=======
 // Converts an angle and a distance to a cartesian point. (Whole numbers: the watch has no
 // hardware for doubles. Same result as before.)
 GPoint polar_to_point(int angle, int distance) {
-  int x = distance * cos_lookup(DEG_TO_TRIGANGLE(angle)) / TRIG_MAX_ANGLE;
-  int y = distance * sin_lookup(DEG_TO_TRIGANGLE(angle)) / TRIG_MAX_ANGLE;
->>>>>>> bb627a6 (tidy up before updates)
+  int x = distance * cos_lookup(angle) / TRIG_MAX_ANGLE;
+  int y = distance * sin_lookup(angle) / TRIG_MAX_ANGLE;
   return GPoint(x, y);
 }
 
 GPoint polar_to_point_offset(GPoint offset, int angle, int distance) {
   return add_points(offset, polar_to_point(angle, distance));
-}
-
-double slope_from_two_points(GPoint a, GPoint b) {
-  return (double)(b.y - a.y) / (double)(b.x - a.x);
 }
 
 // ---------------------------------------------------------------------------
@@ -61,8 +45,7 @@ double slope_from_two_points(GPoint a, GPoint b) {
 
 
 
-GPoint angle_to_rect_edge(GPoint center, int angle_deg, GRect r) {
-  int32_t angle = DEG_TO_TRIGANGLE(angle_deg);
+GPoint angle_to_rect_edge(GPoint center, int angle, GRect r) {
   int32_t dx = cos_lookup(angle);
   int32_t dy = sin_lookup(angle);
   int32_t t = INT32_MAX;
@@ -74,8 +57,7 @@ GPoint angle_to_rect_edge(GPoint center, int angle_deg, GRect r) {
                 center.y + (dy * t / TRIG_MAX_RATIO));
 }
 
-GPoint angle_to_rounded_rect_edge(GPoint center, int angle_deg, int half_w, int half_h, int r) {
-  int32_t angle = DEG_TO_TRIGANGLE(angle_deg);
+GPoint angle_to_rounded_rect_edge(GPoint center, int angle, int half_w, int half_h, int r) {
   int32_t dx = cos_lookup(angle);
   int32_t dy = sin_lookup(angle);
 
@@ -117,9 +99,8 @@ GPoint angle_to_rounded_rect_edge(GPoint center, int angle_deg, int half_w, int 
   return GPoint(center.x + px, center.y + py);
 }
 
-GPoint point_from_edge(GPoint origin, int angle_deg, GRect r, int inset) {
-    GPoint edge = angle_to_rect_edge(origin, angle_deg, r);
-    int32_t angle = DEG_TO_TRIGANGLE(angle_deg);
+GPoint point_from_edge(GPoint origin, int angle, GRect r, int inset) {
+    GPoint edge = angle_to_rect_edge(origin, angle, r);
     return GPoint(edge.x - (int)((cos_lookup(angle) * inset) / TRIG_MAX_RATIO), 
                   edge.y - (int)((sin_lookup(angle) * inset) / TRIG_MAX_RATIO));
 }

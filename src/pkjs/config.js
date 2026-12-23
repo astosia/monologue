@@ -1,737 +1,275 @@
+var THEMES = require('./themes');
+
+// A theme menu's options, from themes.js. kind "load": for "Load colours from a preset"
+function themeOptions(set, kind) {
+  var list = THEMES[set].map(function(t) { return { "label": t.name, "value": t.id }; });
+  if (kind === 'load') {
+    return [{ "label": "Choose a preset...", "value": "" }].concat(list, [{ "label": "My previous custom colours", "value": "mine" }]);
+  }
+  return list.concat([{ "label": "Custom colours", "value": "cu" }]);
+}
+
+// One of the four positions: what it shows, its date's format (only while it shows the date), and
+// its size (not on aplite, whose fonts can't scale)
+function position(name, posKey, dateKey, sizeKey, shows) {
+  return [
+    {
+      "type": "select",
+      "messageKey": posKey,
+      "label": name,
+      "defaultValue": shows,
+      "options": [
+        { "label": "Empty", "value": "em" },
+        { "label": "Time Digits", "value": "hr" },
+        { "label": "AM/PM marker", "value": "ap" },
+        { "label": "Date", "value": "dt" },
+        { "label": "Battery & Logo", "value": "lo" },
+        { "label": "Battery", "value": "ba" },
+        { "label": "Logo", "value": "lg" }
+      ]
+    },
+    {
+      "type": "select",
+      "messageKey": dateKey,
+      "label": name + " date format",
+      "defaultValue": "0",
+      "options": [   // (DATE_... in Monologue.h)
+        { "label": "DDD D (WED 9)", "value": "0" },
+        { "label": "MMM D (SEP 9)", "value": "1" },
+        { "label": "D MMM (9 SEP)", "value": "2" },
+        { "label": "D (9), one digit day", "value": "3" },
+        { "label": "DD (09), two digit day", "value": "4" },
+        { "label": "Week number (WK 40)", "value": "5" },
+        { "label": "DDD (WED), weekday only", "value": "6" },
+        { "label": "MMM (SEP), month only", "value": "7" }
+      ]
+    },
+    {
+      "type": "slider",
+      "messageKey": sizeKey,
+      "label": name + " size (%)",
+      "defaultValue": 100,
+      "min": 60,
+      "max": 200,
+      "step": 5,
+      "capabilities": ["NOT_PLATFORM_APLITE"]
+    }
+  ];
+}
+
+function toggle(key, label, on, more) {
+  var item = { "type": "toggle", "messageKey": key, "label": label, "defaultValue": on };
+  Object.keys(more || {}).forEach(function(k) { item[k] = more[k]; });
+  return item;
+}
+
+function slider(key, label, value, min, max, step, capabilities) {
+  var item = { "type": "slider", "messageKey": key, "label": label, "description": "Default = " + value,
+               "defaultValue": value, "min": min, "max": max, "step": step };
+  if (capabilities) { item.capabilities = capabilities; }
+  return item;
+}
+
+function colour(key, label, value, set, more) {
+  var item = { "type": "color", "messageKey": key, "label": label, "defaultValue": value, "capabilities": [set] };
+  Object.keys(more || {}).forEach(function(k) { item[k] = more[k]; });
+  return item;
+}
+
+var SMALL = ["NOT_PLATFORM_GABBRO", "NOT_PLATFORM_EMERY"], EMERY = ["PLATFORM_EMERY"], GABBRO = ["PLATFORM_GABBRO"];
+
+// The headings decide which tab each group goes in: TABS in modifications.js
 module.exports = [
+  { "type": "heading", "defaultValue": "monologue" },
+  { "type": "text", "defaultValue": "<p>by astosia</p>" },
   {
-    "type": "heading",
-    "defaultValue": "monologue"
-  },
-  {
-    "type": "text",
-    "defaultValue": "<p>by astosia</p>"
-  },
-  {
-    "type": "section",
-    "items": [
-      {
-        "type": "heading",
-        "defaultValue": "Features"
-      },
-      {
-        "type": "toggle",
-        "label": "Watchface Style",
-        "messageKey": "ForegroundShape",
-        "description": "Off = Rectangular, On = Round",
-        "capabilities": [
-          "RECT"
-        ],
-        "defaultValue": true
-      },
-      {
-        "type": "toggle",
-        "label": "Digital Time Style",
-        "messageKey": "DigitalHour",
-        "description": "Off = Digital Minute, Hour Hand, On = Digital Hour, Minute Hand",
-        "defaultValue": true
-      },
-      {
-        "type": "toggle",
-        "label": "Add leading zero to 12h time",
-        "messageKey": "AddZero12h",
-        "defaultValue": false
-      },
-      {
-        "type": "toggle",
-        "label": "Remove leading zero from 24h time",
-        "messageKey": "RemoveZero24h",
-        "defaultValue": false
-      },
-      {
-        "type": "toggle",
-        "label": "Date visible",
-        "messageKey": "EnableDate",
-        "defaultValue": true
-      },
-      {
-        "type": "toggle",
-        "label": "Logo visible",
-        "messageKey": "EnableLogo",
-        "defaultValue": true
-      },
-      {
-         "type": "input",
-         "messageKey": "LogoText",
-         "defaultValue": "monologue",
-         "label": "Custom Logo Text",
-         "attributes": {
-           "placeholder": "monologue"
-         }
-      },
-      {
-        "type": "toggle",
-        "label": "Battery Value visible",
-        "messageKey": "EnableBattery",
-        "defaultValue": true
-      },
-      {
-        "type": "toggle",
-        "label": "Battery Line visible",
-        "messageKey": "EnableBatteryLine",
-        "defaultValue": true
-      },
-      {
-        "type": "toggle",
-        "label": "Show Major Tickmarks",
-        "messageKey": "showMajorTick",
-        "defaultValue": true
-      },
-      {
-        "type": "toggle",
-        "label": "Show Minor Tickmarks",
-        "messageKey": "showMinorTick",
-        "defaultValue": true
-      },
-      {
-        "type": "toggle",
-        "messageKey": "VibeOn",
-        "label": "Vibrate on Bluetooth disconnect during Quiet Time",
-        "description": "If set to off, will still vibrate on disconnect, but not during quiet time",
-        "defaultValue": false
-<<<<<<< HEAD
-      },
-      {
-        "type": "toggle",
-        "messageKey": "VibeOn",
-        "label": "Vibrate on Bluetooth disconnect during Quiet Time",
-        "description": "If set to off, will still vibrate on disconnect, but not during quiet time",
-        "defaultValue": false
-=======
->>>>>>> bb627a6 (tidy up before updates)
-      }
-    ]
-  },
-   {
-    "type": "section",
-    "items": [
-      {
-        "type": "heading",
-        "defaultValue": "Layout"
-      },
-        {
-        "type": "select",
-        "messageKey": "PosTop",
-        "label": "Top Position",
-        "capabilities": ["NOT_PLATFORM_GABBRO", "NOT_PLATFORM_EMERY"],
-            "defaultValue": "lo",
-            "options": [
-          {
-            "label": "Empty",
-            "value": "em"
-          },
-          {
-            "label": "Time Digits",
-            "value": "hr"
-          },
-          {
-            "label": "AM/PM marker",
-            "value": "ap"
-          },
-          {
-            "label": "Date",
-            "value": "dt"
-          },
-          {
-            "label": "Battery & Logo",
-            "value": "lo"
-          }
-        ]
-        },
-        {
-        "type": "select",
-        "messageKey": "PosRight",
-        "label": "Right Position",
-        "capabilities": ["NOT_PLATFORM_GABBRO", "NOT_PLATFORM_EMERY"],
-<<<<<<< HEAD
-=======
-        "defaultValue": "ap",
->>>>>>> bb627a6 (tidy up before updates)
-            "options": [
-          {
-            "label": "Empty",
-            "value": "em"
-          },
-          {
-            "label": "Time Digits",
-            "value": "hr"
-          },
-          {
-            "label": "AM/PM marker",
-            "value": "ap"
-          },
-          {
-            "label": "Date",
-            "value": "dt"
-          },
-          {
-            "label": "Battery & Logo",
-            "value": "lo"
-          }
-        ]
-        },
-        {
-        "type": "select",
-        "messageKey": "PosBottom",
-        "label": "Bottom Position",
-        "capabilities": ["NOT_PLATFORM_GABBRO", "NOT_PLATFORM_EMERY"],
-        "defaultValue": "dt",
-            "options": [
-          {
-            "label": "Empty",
-            "value": "em"
-          },
-          {
-            "label": "Time Digits",
-            "value": "hr"
-          },
-          {
-            "label": "AM/PM marker",
-            "value": "ap"
-          },
-          {
-            "label": "Date",
-            "value": "dt"
-          },
-          {
-            "label": "Battery & Logo",
-            "value": "lo"
-          }
-        ]
-        },
-        {
-        "type": "select",
-        "messageKey": "PosLeft",
-        "label": "Left Position",
-        "capabilities": ["NOT_PLATFORM_GABBRO", "NOT_PLATFORM_EMERY"],
-        "defaultValue": "hr",
-            "options": [
-          {
-            "label": "Empty",
-            "value": "em"
-          },
-          {
-            "label": "Time Digits",
-            "value": "hr"
-          },
-          {
-            "label": "AM/PM marker",
-            "value": "ap"
-          },
-          {
-            "label": "Date",
-            "value": "dt"
-          },
-          {
-            "label": "Battery & Logo",
-            "value": "lo"
-          }
-        ]
-        },
-        {
-        "type": "select",
-        "messageKey": "PosTop",
-        "label": "Top Position",
-        "capabilities": ["NOT_PLATFORM_APLITE", "NOT_PLATFORM_BASALT", "NOT_PLATFORM_CHALK", "NOT_PLATFORM_DIORITE", "NOT_PLATFORM_FLINT"],
-        "defaultValue": "lo",
-            "options": [
-          {
-            "label": "Empty",
-            "value": "em"
-          },
-          {
-            "label": "Time Digits",
-            "value": "hr"
-          },
-          {
-            "label": "AM/PM marker",
-            "value": "ap"
-          },
-          {
-            "label": "Date",
-            "value": "dt"
-          },
-          {
-            "label": "Battery & Logo",
-            "value": "lo"
-          }
-        ]
-        },
-        {
-        "type": "select",
-        "messageKey": "PosRight",
-        "label": "Right Position",
-        "capabilities": ["NOT_PLATFORM_APLITE", "NOT_PLATFORM_BASALT", "NOT_PLATFORM_CHALK", "NOT_PLATFORM_DIORITE", "NOT_PLATFORM_FLINT"],
-<<<<<<< HEAD
-        "defaultValue": "em",
-=======
-        "defaultValue": "ap",
->>>>>>> bb627a6 (tidy up before updates)
-            "options": [
-          {
-            "label": "Empty",
-            "value": "em"
-          },
-          {
-            "label": "Time Digits",
-            "value": "hr"
-          },
-          {
-            "label": "AM/PM marker",
-            "value": "ap"
-          },
-          {
-            "label": "Date",
-            "value": "dt"
-          },
-          {
-            "label": "Battery & Logo",
-            "value": "lo"
-          }
-        ]
-        },
-        {
-        "type": "select",
-        "messageKey": "PosBottom",
-        "label": "Bottom Position",
-        "capabilities": ["NOT_PLATFORM_APLITE", "NOT_PLATFORM_BASALT", "NOT_PLATFORM_CHALK", "NOT_PLATFORM_DIORITE", "NOT_PLATFORM_FLINT"],
-        "defaultValue": "dt",
-            "options": [
-          {
-            "label": "Empty",
-            "value": "em"
-          },
-          {
-            "label": "Time Digits",
-            "value": "hr"
-          },
-          {
-            "label": "AM/PM marker",
-            "value": "ap"
-          },
-          {
-            "label": "Date",
-            "value": "dt"
-          },
-          {
-            "label": "Battery & Logo",
-            "value": "lo"
-          }
-        ]
-        },
-        {
-        "type": "select",
-        "messageKey": "PosLeft",
-        "label": "Left Position",
-        "capabilities": ["NOT_PLATFORM_APLITE", "NOT_PLATFORM_BASALT", "NOT_PLATFORM_CHALK", "NOT_PLATFORM_DIORITE", "NOT_PLATFORM_FLINT"],
-        "defaultValue": "hr",
-            "options": [
-          {
-            "label": "Empty",
-            "value": "em"
-          },
-          {
-            "label": "Time Digits",
-            "value": "hr"
-          },
-          {
-            "label": "AM/PM marker",
-            "value": "ap"
-          },
-          {
-            "label": "Date",
-            "value": "dt"
-          },
-          {
-            "label": "Battery & Logo",
-            "value": "lo"
-          }
-        ]
-        }
+    "type": "select",
+    "messageKey": "PreviewPlatformOverride",
+    "label": "Preview watch model<br>(if preview looks wrong)",
+    "defaultValue": "auto",
+    "options": [
+      { "label": "Auto-detect", "value": "auto" },
+      { "label": "Pebble / Steel", "value": "aplite" },
+      { "label": "Time / Time Steel", "value": "basalt" },
+      { "label": "Time Round", "value": "chalk" },
+      { "label": "P2 HR/SE", "value": "diorite" },
+      { "label": "Time 2", "value": "emery" },
+      { "label": "P2 Duo", "value": "flint" },
+      { "label": "Round 2", "value": "gabbro" }
     ]
   },
   {
-    "type": "submit",
-    "defaultValue": "Save"
-  },
-  {
     "type": "section",
-    "capabilities": [ "COLOR" ],
     "items": [
+      { "type": "text", "id": "WATCH_PREVIEW", "defaultValue": "" },
+      { "type": "heading", "defaultValue": "Style" },
       {
-        "type": "heading",
-        "defaultValue": "Colours"
-      },
-      {
-        "type": "toggle",
-       "label": "Minute Hand Shadow On",
-       "messageKey": "ShadowOn",
-       "defaultValue": true
-      },
-      {
-        "type": "radiogroup",
-        "messageKey": "ThemeSelect",
-        "defaultValue": "wh",
-        "label": "COLOUR THEME SELECT",
+        "type": "select",
+        "messageKey": "Font",
+        "label": "Font",
+        "description": "Johnston has capital letters only, so the logo is shown in capitals",
+        "defaultValue": "1",
         "options": [
-          {
-            "label": "White Background",
-            "value": "wh"
-          },
-          {
-            "label": "Black Background",
-            "value": "bl"
-          },
-          {
-              "label": "Blue Background",
-              "value": "bu"
-          },
-          {
-              "label": "Purple Background",
-              "value": "pl"
-          },
-          {
-              "label": "Black & Green",
-              "value": "gr"
-          },
-          {
-            "label": "Custom Colours",
-            "value": "cu"
-          }
+          { "label": "Conthrax", "value": "1" },
+          { "label": "Johnston", "value": "2" }
         ]
       },
+      toggle("DigitalHour", "Digital Time Style", true,
+             { "description": "Off = Digital Minute, Hour Hand, On = Digital Hour, Minute Hand" }),
+      toggle("ForegroundShape", "Watchface Style", true,
+             { "description": "Off = Rectangular, On = Round", "capabilities": ["RECT"] })
+    ]
+  },
+  {
+    "type": "section",
+    "items": [
+      { "type": "heading", "defaultValue": "Positions" },
+      { "type": "text", "capabilities": ["NOT_PLATFORM_APLITE"],
+        "defaultValue": "Each position has its own size. A position stops growing when it would run into the ticks, the hand's centre, the icons or the position next to it." }
+    ].concat(position("Top", "PosTop", "DateTop", "SizeTop", "lo"),
+             position("Right", "PosRight", "DateRight", "SizeRight", "ap"),
+             position("Bottom", "PosBottom", "DateBottom", "SizeBottom", "dt"),
+             position("Left", "PosLeft", "DateLeft", "SizeLeft", "hr"))
+  },
+  {
+    "type": "section",
+    "items": [
+      { "type": "heading", "defaultValue": "Time" },
+      toggle("AddZero12h", "Add leading zero to 12h time", false),
+      toggle("RemoveZero24h", "Remove leading zero from 24h time", false)
+    ]
+  },
+  {
+    "type": "section",
+    "items": [
+      { "type": "heading", "defaultValue": "Date" },
       {
-           "type": "heading",
-           "defaultValue": "Custom Colours"
-      },
-      {
-        "type": "color",
-        "label": "Background Colour",
-        "messageKey": "BackgroundColor1",
-        "defaultValue": "FFFFFF"
-      },
-      {
-        "type": "color",
-        "label": "Minute Hand Shadow Colour",
-        "messageKey": "MinuteHandShadowColor",
-<<<<<<< HEAD
-        "defaultValue": "AAAAAA"
-=======
-        "defaultValue": "AAAAFF"
->>>>>>> bb627a6 (tidy up before updates)
-      },
-      {
-        "type": "color",
-        "label": "Major Tickmark Colour",
-        "messageKey": "MajorTickColor",
-<<<<<<< HEAD
-        "defaultValue": "000000"
-=======
-        "defaultValue": "0055AA"
->>>>>>> bb627a6 (tidy up before updates)
-      },
-      {
-        "type": "color",
-        "label": "Minor Tickmark Colour",
-        "messageKey": "MinorTickColor",
-<<<<<<< HEAD
-        "defaultValue": "000000"
-=======
-        "defaultValue": "AAAAFF"
->>>>>>> bb627a6 (tidy up before updates)
-      },
-      {
-        "type": "color",
-        "label": "Hours Digits Colour",
-        "messageKey": "HourDigitsColor",
-<<<<<<< HEAD
-        "defaultValue": "FFFFFF"
-=======
-        "defaultValue": "0055AA"
->>>>>>> bb627a6 (tidy up before updates)
-      },
-      {
-        "type": "color",
-        "label": "Minute Hand Colour",
-        "messageKey": "MinutesHandColor",
-<<<<<<< HEAD
-        "defaultValue": "FFFFFF"
-=======
-        "defaultValue": "0055AA"
->>>>>>> bb627a6 (tidy up before updates)
-      },
-      {
-        "type": "color",
-        "label": "Date, Battery & Logo Text Colour",
-        "messageKey": "DateColor",
-<<<<<<< HEAD
-        "defaultValue": "000000"
-=======
-        "defaultValue": "555555"
->>>>>>> bb627a6 (tidy up before updates)
-      },
-      {
-        "type": "color",
-        "label": "Battery Line Colour",
-        "messageKey": "BatteryLineColor",
-        "defaultValue": "FF5500"
-      },
-      {
-        "type": "color",
-        "label": "Quiet Time and Bluetooth Icon Colour",
-        "messageKey": "BTQTColor",
-<<<<<<< HEAD
-        "defaultValue": "000000"
-=======
-        "defaultValue": "555555"
->>>>>>> bb627a6 (tidy up before updates)
+        "type": "select",
+        "messageKey": "DateLanguage",
+        "label": "Date Language",
+        "description": "Each position's date format is on the Layout tab",
+        "defaultValue": "auto",
+        "options": [
+          { "label": "Automatic (match watch)", "value": "auto" },
+          { "label": "English", "value": "en_EN" },
+          { "label": "Español", "value": "es_ES" },
+          { "label": "Français", "value": "fr_FR" },
+          { "label": "Deutsch", "value": "de_DE" },
+          { "label": "Italiano", "value": "it_IT" },
+          { "label": "Português", "value": "pt_PT" },
+          { "label": "Svenska", "value": "sv_SE" },
+          { "label": "Dansk", "value": "da_DK" },
+          { "label": "Norsk", "value": "no_NO" },
+          { "label": "Suomi", "value": "fi_FI" },
+          { "label": "Nederlands", "value": "nl_NL" }
+        ]
       }
     ]
   },
   {
     "type": "section",
-    "capabilities": [ "BW" ],
     "items": [
+      { "type": "heading", "defaultValue": "Battery & Logo" },
+      toggle("EnableBattery", "Battery Value visible", true),
+      toggle("EnableBatteryLine", "Battery Line visible", true),
       {
-        "type": "heading",
-        "defaultValue": "Colours"
-      },
-      {
-        "type": "toggle",
-       "label": "Minute Hand Shadow On",
-       "messageKey": "BWShadowOn",
-       "defaultValue": true
-      },
-       {
-         "type": "radiogroup",
-         "messageKey": "BWThemeSelect",
-         "defaultValue": "wh",
-         "label": "COLOUR THEME SELECT",
-         "options": [
-           {
-             "label": "White Background",
-             "value": "wh"
-           },
-           {
-             "label": "Black Background",
-             "value": "bl"
-           },
-           {
-             "label": "Custom Colours",
-             "value": "cu"
-           }
-         ]
-       },
-          {
-            "type": "heading",
-            "defaultValue": "Custom Colours"
-          },
-      {
-        "type": "color",
-        "label": "Background Colour",
-        "messageKey": "BWBackgroundColor1",
-        "defaultValue": "FFFFFF",
-        "allowGray": true
-      },
-      {
-        "type": "color",
-        "label": "Minute Hand Shadow Colour",
-        "messageKey": "BWMinuteHandShadowColor",
-        "defaultValue": "AAAAAA",
-        "allowGray": true
-      },
-      {
-        "type": "color",
-        "label": "Tickmark Colour",
-        "messageKey": "BWMajorTickColor",
-        "defaultValue": "000000"
-      },
-      {
-        "type": "color",
-        "label": "Minute Hand & Battery Line Colour",
-        "messageKey": "BWMinHandBatLineColor",
-        "defaultValue": "000000"
-      },
-      {
-        "type": "color",
-        "label": "Hours Digits Colour",
-        "messageKey": "BWHourDigitsColor",
-        "defaultValue": "000000"
-      },
-      {
-        "type": "color",
-        "label": "Date, Battery Value & Logo Text Colour",
-        "messageKey": "BWDateColor",
-        "defaultValue": "000000"
-      },
-      {
-        "type": "color",
-        "label": "Quiet Time and Bluetooth Icon Colour",
-        "messageKey": "BWBTQTColor",
-        "defaultValue": "000000"
+        "type": "input",
+        "messageKey": "LogoText",
+        "defaultValue": "monologue",
+        "label": "Custom Logo Text",
+        "description": "Letters, numbers and spaces, up to 17",
+        "attributes": { "placeholder": "monologue", "maxlength": 17 }
       }
     ]
-  },
-  {
-    "type": "submit",
-    "defaultValue": "Save"
   },
   {
     "type": "section",
     "items": [
+      { "type": "heading", "defaultValue": "Tickmarks" },
+      toggle("showMajorTick", "Show Major Tickmarks", true),
+      toggle("showMinorTick", "Show Minor Tickmarks", true),
       {
-        "type": "heading",
-        "defaultValue": "Analogue Hand Style"
-      },
-      {
-        "type": "slider",
-        "label": "Minute Hand Thickness",
-        "messageKey": "HandThickness",
-        "description": "Default = 2",
-        "defaultValue": 2,
-        "min": 1,
-        "max": 5,
-        "step": 1
-      },
-      {
-        "type": "slider",
-        "capabilities": ["NOT_PLATFORM_GABBRO", "NOT_PLATFORM_EMERY"],
-        "label": "Hand Centre Radius",
-        "messageKey": "CentreSize",
-        "defaultValue": 7,
-        "description": "Default = 7",
-        "min": 1,
-        "max": 11,
-        "step": 1
-      },
-      {
-        "type": "slider",
-<<<<<<< HEAD
-        "capabilities": ["NOT_PLATFORM_APLITE", "NOT_PLATFORM_BASALT", "NOT_PLATFORM_CHALK", "NOT_PLATFORM_DIORITE", "NOT_PLATFORM_FLINT"],
-=======
-        "capabilities": ["PLATFORM_EMERY"],
->>>>>>> bb627a6 (tidy up before updates)
-        "label": "Hand Centre Radius",
-        "messageKey": "CentreSize",
-        "defaultValue": 9,
-        "description": "Default = 9",
-        "min": 1,
-        "max": 15,
-        "step": 1
-      },
-      {
-        "type": "slider",
-<<<<<<< HEAD
-=======
-        "capabilities": ["PLATFORM_GABBRO"],
-        "label": "Hand Centre Radius",
-        "messageKey": "CentreSize",
-        "defaultValue": 11,
-        "description": "Default = 11",
-        "min": 1,
-        "max": 15,
-        "step": 1
-      },
-      {
-        "type": "slider",
->>>>>>> bb627a6 (tidy up before updates)
-        "capabilities": ["NOT_PLATFORM_GABBRO", "NOT_PLATFORM_EMERY"],
-        "label": "Hand Centre Inner Radius",
-        "messageKey": "InnerCentreSize",
-        "defaultValue": 1,
-        "description": "Default = 1",
-        "min": 0,
-        "max": 9,
-        "step": 1
-      },
-      {
-        "type": "slider",
-<<<<<<< HEAD
-        "capabilities": ["NOT_PLATFORM_APLITE", "NOT_PLATFORM_BASALT", "NOT_PLATFORM_CHALK", "NOT_PLATFORM_DIORITE", "NOT_PLATFORM_FLINT"],
-=======
-        "capabilities": ["PLATFORM_EMERY"],
->>>>>>> bb627a6 (tidy up before updates)
-        "label": "Hand Centre Inner Radius",
-        "messageKey": "InnerCentreSize",
-        "defaultValue": 2,
-        "description": "Default = 2",
-        "min": 0,
-        "max": 9,
-        "step": 1
-      },
-      {
-        "type": "slider",
-<<<<<<< HEAD
-=======
-        "capabilities": ["PLATFORM_GABBRO"],
-        "label": "Hand Centre Inner Radius",
-        "messageKey": "InnerCentreSize",
-        "defaultValue": 3,
-        "description": "Default = 3",
-        "min": 0,
-        "max": 9,
-        "step": 1
-      },
-      {
-        "type": "slider",
->>>>>>> bb627a6 (tidy up before updates)
-        "label": "Hand End Radius",
-        "messageKey": "BackSize",
-        "defaultValue": 4,
-        "description": "Default = 4",
-        "min": 0,
-        "max": 9,
-        "step": 1
-      },
-      {
-        "type": "slider",
-        "label": "Hand End Length",
-        "messageKey": "BackLen",
-<<<<<<< HEAD
-        "capabilities": ["NOT_PLATFORM_APLITE", "NOT_PLATFORM_BASALT", "NOT_PLATFORM_CHALK", "NOT_PLATFORM_DIORITE", "NOT_PLATFORM_FLINT"],
-=======
-        "capabilities": ["PLATFORM_EMERY"],
->>>>>>> bb627a6 (tidy up before updates)
-        "defaultValue": 28,
-        "description": "Default = 28",
-        "min": 0,
-        "max": 40,
-        "step": 2
-      },
-      {
-        "type": "slider",
-        "label": "Hand End Length",
-        "messageKey": "BackLen",
-<<<<<<< HEAD
-=======
-        "capabilities": ["PLATFORM_GABBRO"],
-        "defaultValue": 32,
-        "description": "Default = 32",
-        "min": 0,
-        "max": 40,
-        "step": 2
-      },
-      {
-        "type": "slider",
-        "label": "Hand End Length",
-        "messageKey": "BackLen",
->>>>>>> bb627a6 (tidy up before updates)
-        "capabilities": ["NOT_PLATFORM_GABBRO", "NOT_PLATFORM_EMERY"],
-        "defaultValue": 22,
-        "description": "Default = 22",
-        "min": 0,
-        "max": 30,
-        "step": 2
+        "type": "select",
+        "messageKey": "MinorTickCount",
+        "label": "Number of Minor Ticks",
+        "description": "Switch from one per minute if you're using the single hand as hours, to show 15 & 30 minute intervals at a glance",
+        "defaultValue": "60",
+        "options": [
+          { "label": "60 - 1 per minute", "value": "60" },
+          { "label": "24 - 1 per 30 mins", "value": "24" },
+          { "label": "48 - 1 per 15 mins", "value": "48" }
+        ]
       }
     ]
   },
   {
-    "type": "submit",
-    "defaultValue": "Save"
+    "type": "section",
+    "items": [
+      { "type": "heading", "defaultValue": "Hand" },
+      toggle("ShadowOn", "Hand Shadow", true, { "capabilities": ["COLOR"] }),
+      toggle("BWShadowOn", "Hand Shadow", true, { "capabilities": ["BW"] }),
+      slider("HandThickness", "Hand Thickness", 2, 1, 5, 1),
+      // (the same defaults as layout.h's centre, inner_centre and back_len)
+      slider("CentreSize", "Hand Centre Radius", 7, 1, 11, 1, SMALL),
+      slider("CentreSize", "Hand Centre Radius", 9, 1, 15, 1, EMERY),
+      slider("CentreSize", "Hand Centre Radius", 11, 1, 15, 1, GABBRO),
+      slider("InnerCentreSize", "Hand Centre Inner Radius", 1, 0, 9, 1, SMALL),
+      slider("InnerCentreSize", "Hand Centre Inner Radius", 2, 0, 9, 1, EMERY),
+      slider("InnerCentreSize", "Hand Centre Inner Radius", 3, 0, 9, 1, GABBRO),
+      slider("BackSize", "Hand End Radius", 4, 0, 9, 1),
+      slider("BackLen", "Hand End Length", 22, 0, 30, 2, SMALL),
+      slider("BackLen", "Hand End Length", 28, 0, 40, 2, EMERY),
+      slider("BackLen", "Hand End Length", 32, 0, 40, 2, GABBRO)
+    ]
   },
+  {
+    "type": "section",
+    "items": [
+      { "type": "heading", "defaultValue": "Colours" },
+      { "type": "select", "messageKey": "ThemeSelect", "label": "Colour Theme", "defaultValue": "wh",
+        "capabilities": ["COLOR"], "options": themeOptions("colour") },
+      { "type": "select", "messageKey": "BWThemeSelect", "label": "Colour Theme", "defaultValue": "wh",
+        "capabilities": ["BW"], "options": themeOptions("bw") },
+      // Custom colours: they only show with "Custom colours" picked, and start as the White theme's
+      { "type": "heading", "id": "CUSTOM_COLOURS_HEADING", "defaultValue": "Custom Colours" },
+      { "type": "select", "id": "LOAD_PRESET", "label": "Load colours from a preset (then change them here)",
+        "defaultValue": "", "capabilities": ["COLOR"], "options": themeOptions("colour", "load") },
+      { "type": "select", "id": "BW_LOAD_PRESET", "label": "Load colours from a preset (then change them here)",
+        "defaultValue": "", "capabilities": ["BW"], "options": themeOptions("bw", "load") },
+      colour("BackgroundColor1", "Background", "FFFFFF", "COLOR"),
+      colour("HourDigitsColor", "Time Digits & AM/PM", "0055AA", "COLOR"),
+      colour("MinutesHandColor", "Hand", "0055AA", "COLOR"),
+      colour("MinuteHandShadowColor", "Hand Shadow", "AAAAFF", "COLOR"),
+      colour("MajorTickColor", "Major Tickmarks", "0055AA", "COLOR"),
+      colour("MinorTickColor", "Minor Tickmarks", "AAAAFF", "COLOR"),
+      colour("DateColor", "Date, Battery Value & Logo", "555555", "COLOR"),
+      colour("BatteryLineColor", "Battery Line", "FF5500", "COLOR"),
+      colour("BTQTColor", "Bluetooth & Quiet Time Icons", "555555", "COLOR"),
+      colour("BWBackgroundColor1", "Background", "FFFFFF", "BW", { "allowGray": true }),
+      colour("BWHourDigitsColor", "Time Digits & AM/PM", "000000", "BW"),
+      colour("BWMinHandBatLineColor", "Hand & Battery Line", "000000", "BW"),
+      colour("BWMinuteHandShadowColor", "Hand Shadow", "AAAAAA", "BW", { "allowGray": true }),
+      colour("BWMajorTickColor", "Tickmarks", "000000", "BW"),
+      colour("BWDateColor", "Date, Battery Value & Logo", "000000", "BW"),
+      colour("BWBTQTColor", "Bluetooth & Quiet Time Icons", "000000", "BW"),
+      // (hidden, phone only: what "My previous custom colours" brings back)
+      { "type": "input", "messageKey": "CustomColourMemory", "label": "", "defaultValue": "" }
+    ]
+  },
+  {
+    "type": "section",
+    "items": [
+      { "type": "heading", "defaultValue": "Bluetooth & Quiet Time" },
+      { "type": "select", "messageKey": "VibeMode", "label": "Vibrate when the phone disconnects", "defaultValue": "0",
+        "options": [
+          { "label": "Respects Quiet Time", "value": "0" },
+          { "label": "Always", "value": "1" },
+          { "label": "Never", "value": "2" }
+        ] },
+      toggle("ReconnectBuzz", "Buzz when the phone reconnects", true,
+             { "description": "A short buzz when it comes back after being away for 10 seconds or more (follows the vibration setting above)" }),
+      toggle("ShowBTQTIcons", "Bluetooth & Quiet Time icons visible", true)
+    ]
+  },
+  { "type": "submit", "defaultValue": "Save" }
 ];

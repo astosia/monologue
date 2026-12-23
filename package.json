@@ -1,11 +1,7 @@
 {
   "name": "monologue",
   "author": "astosia",
-<<<<<<< HEAD
-  "version": "2.1.0",
-=======
-  "version": "2.1.1",
->>>>>>> bb627a6 (tidy up before updates)
+  "version": "3.0.0",
   "keywords": [
     "pebble",
     "watchface",
@@ -13,19 +9,15 @@
     "color",
     "colorful",
     "shadow",
-<<<<<<< HEAD
-    "analog"
-=======
     "analog",
     "59daebe7-5e44-4e1c-a637-30c270509e0dprod",
     "e195ea5f-72eb-4552-a2da-74365e9e6cfetest"
->>>>>>> bb627a6 (tidy up before updates)
   ],
   "private": true,
   "dependencies": {
     "@rebble/clay": "^1.0.6",
-    "pebble-fctx": "^1.6.5",
-    "pebble-fctx-compiler": "^1.2.2"
+    "pebble-fctx-compiler": "^1.2.2",
+    "pebble-utf8": "^1.0.4"
   },
   "pebble": {
     "displayName": "monologue",
@@ -48,7 +40,6 @@
       "configurable"
     ],
     "messageKeys": [
-      "EnableSecondsHand",
       "PosLeft",
       "PosTop",
       "PosRight",
@@ -61,33 +52,25 @@
       "InnerCentreSize",
       "RemoveZero24h",
       "AddZero12h",
-      "showlocalAMPM",
-      "SecondsVisibleTime",
       "showMinorTick",
+      "MinorTickCount",
+      "OnlyIfNew",
       "showMajorTick",
-      "EnableDate",
       "EnableBattery",
       "EnableBatteryLine",
-      "EnableLogo",
       "LogoText",
       "BackgroundColor1",
       "MinuteHandShadowColor",
       "BWMinuteHandShadowColor",
       "MajorTickColor",
-      "TextColor1",
       "MinorTickColor",
-      "TextColor3",
       "DateColor",
       "BTQTColor",
       "ShadowOn",
       "HourDigitsColor",
-      "HoursHandBorderColor",
       "MinutesHandColor",
-      "MinutesHandBorderColor",
-      "SecondsHandColor",
       "BatteryLineColor",
       "BWBackgroundColor1",
-      "BWMinorTickColor",
       "BWMinHandBatLineColor",
       "BWHourDigitsColor",
       "BWMajorTickColor",
@@ -97,8 +80,21 @@
       "ThemeSelect",
       "BWShadowOn",
       "Font",
-      "VibeOn",
-      "ForegroundShape"
+      "ForegroundShape",
+      "DateTop",
+      "DateRight",
+      "DateBottom",
+      "DateLeft",
+      "DateLanguage",
+      "SizeTop",
+      "SizeRight",
+      "SizeBottom",
+      "SizeLeft",
+      "VibeMode",
+      "ReconnectBuzz",
+      "ShowBTQTIcons",
+      "PreviewPlatformOverride",
+      "CustomColourMemory"
     ],
     "resources": {
       "media": [
@@ -120,7 +116,7 @@
         },
         {
           "file": "fonts/Conthrax-SemiBold.otf",
-          "name": "FONT_DATE_9",
+          "name": "FONT_CONTHRAX_9",
           "targetPlatforms": [
             "aplite",
             "diorite",
@@ -130,7 +126,7 @@
         },
         {
           "file": "fonts/Conthrax-SemiBold.otf",
-          "name": "FONT_DATE_8",
+          "name": "FONT_CONTHRAX_8",
           "targetPlatforms": [
             "aplite",
             "diorite",
@@ -140,7 +136,7 @@
         },
         {
           "file": "fonts/Conthrax-SemiBold.otf",
-          "name": "FONT_DATE_10",
+          "name": "FONT_CONTHRAX_10",
           "targetPlatforms": [
             "aplite",
             "diorite",
@@ -150,7 +146,47 @@
         },
         {
           "file": "fonts/Conthrax-SemiBold.otf",
-          "name": "FONT_DATE_24",
+          "name": "FONT_CONTHRAX_24",
+          "targetPlatforms": [
+            "aplite",
+            "diorite",
+            "flint"
+          ],
+          "type": "font"
+        },
+        {
+          "file": "fonts/Johnston.ttf",
+          "name": "FONT_JOHNSTON_8",
+          "targetPlatforms": [
+            "aplite",
+            "diorite",
+            "flint"
+          ],
+          "type": "font"
+        },
+        {
+          "file": "fonts/Johnston.ttf",
+          "name": "FONT_JOHNSTON_9",
+          "targetPlatforms": [
+            "aplite",
+            "diorite",
+            "flint"
+          ],
+          "type": "font"
+        },
+        {
+          "file": "fonts/Johnston.ttf",
+          "name": "FONT_JOHNSTON_10",
+          "targetPlatforms": [
+            "aplite",
+            "diorite",
+            "flint"
+          ],
+          "type": "font"
+        },
+        {
+          "file": "fonts/Johnston.ttf",
+          "name": "FONT_JOHNSTON_24",
           "targetPlatforms": [
             "aplite",
             "diorite",
@@ -166,25 +202,32 @@
           "type": "font"
         },
         {
-          "file": "data/Conthrax-SemiBold2.ffont",
-          "name": "FONT_DATE_FCTX",
-<<<<<<< HEAD
-          "targetPlatforms": null,
-=======
+          "file": "data/Conthrax.ffont",
+          "name": "FONT_CONTHRAX_FCTX",
           "targetPlatforms": [
             "basalt",
             "chalk",
+            "diorite",
             "emery",
+            "flint",
             "gabbro"
           ],
->>>>>>> bb627a6 (tidy up before updates)
+          "type": "raw"
+        },
+        {
+          "file": "data/Johnston.ffont",
+          "name": "FONT_JOHNSTON_FCTX",
+          "targetPlatforms": [
+            "basalt",
+            "chalk",
+            "diorite",
+            "emery",
+            "flint",
+            "gabbro"
+          ],
           "type": "raw"
         }
       ]
     }
   }
-<<<<<<< HEAD
 }
-=======
-}
->>>>>>> bb627a6 (tidy up before updates)

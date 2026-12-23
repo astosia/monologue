@@ -1,0 +1,1381 @@
+///////modifies the behaviour of the clay settings page
+// Monologue's settings page: the shared framework from Tangent, with Monologue's own parts marked
+// FACE:  below. Clay serialises this whole function into the page, so it can't require() anything:
+// the themes and the preview's fonts come from themes.js and preview_fonts.json through index.js.
+//
+// What the framework does:
+//   - a live preview pinned to the top of the page (position: sticky), tap or the corner icon to
+//     switch it between 60% and full size (remembered), errors drawn on the preview itself
+//   - tabs under the pinned preview, one group of settings at a time (remembered)
+//   - landscape: the preview moves to a column on the left, the tabs stay pinned beside it
+//   - "Preview watch model" (PreviewPlatformOverride) for when the watch isn't known
+//   - a guard against web views "restoring" stale control values when the page reopens
+//   - Android sliders that don't move when a scroll starts on them
+//   - colour helpers: sunlight-corrected palette, Clay colour parsing, preset loading and
+//     "My previous custom colours"
+// Everything else (what the preview draws, show/hide rules) stays the face's own.
+
+module.exports = function(minified) {
+    var config = this;
+    var $ = minified.$;
+    var HTML = minified.HTML;
+
+    // FACE: a short id for this face's own page storage (preview size, last tab)
+    var FACE_ID = "monologue";
+
+    // =================================================================
+    // Settings helpers
+    // =================================================================
+    var inputOf = function(item) { return item && item.$manipulatorTarget && item.$manipulatorTarget[0]; };
+    var setVisible = function(item, visible) {
+        if (!item) return;
+        if (visible) item.show(); else item.hide();
+    };
+    var getVal = function(key, fallback) {
+        var item = config.getItemByMessageKey(key);
+        if (!item) return fallback;
+        var v = item.get();
+        return (v === undefined || v === null || v === '') ? fallback : v;
+    };
+    var getIntVal = function(key, fallback) {
+        var v = parseInt(getVal(key, fallback), 10);
+        return isNaN(v) ? fallback : v;
+    };
+    var getBoolVal = function(key, fallback) {
+        var item = config.getItemByMessageKey(key);
+        if (!item) return fallback;
+        return !!item.get();
+    };
+
+    // =================================================================
+    // Colours
+    // =================================================================
+    // Pebble's reflective LCD shows the 64-colour palette more muted than its nominal RGB. This is
+    // the sunlight-corrected table (developer.rebble.io's colour picker): raw hex -> as on the watch.
+    var SUNLIGHT_CORRECTED = {
+        "000000": "000000", "000055": "001E41", "0000AA": "004387", "0000FF": "0068CA", "005500": "2B4A2C",
+        "005555": "27514F", "0055AA": "16638D", "0055FF": "007DCE", "00AA00": "5E9860", "00AA55": "5C9B72",
+        "00AAAA": "57A5A2", "00AAFF": "4CB4DB", "00FF00": "8EE391", "00FF55": "8EE69E", "00FFAA": "8AEBC0",
+        "00FFFF": "84F5F1", "550000": "4A161B", "550055": "482748", "5500AA": "40488A", "5500FF": "2F6BCC",
+        "555500": "564E36", "555555": "545454", "5555AA": "4F6790", "5555FF": "4180D0", "55AA00": "759A64",
+        "55AA55": "759D76", "55AAAA": "71A6A4", "55AAFF": "69B5DD", "55FF00": "9EE594", "55FF55": "9DE7A0",
+        "55FFAA": "9BECC2", "55FFFF": "95F6F2", "AA0000": "99353F", "AA0055": "983E5A", "AA00AA": "955694",
+        "AA00FF": "8F74D2", "AA5500": "9D5B4D", "AA5555": "9D6064", "AA55AA": "9A7099", "AA55FF": "9587D5",
+        "AAAA00": "AFA072", "AAAA55": "AEA382", "AAAAAA": "ABABAB", "AAAAFF": "A7BAE2", "AAFF00": "C9E89D",
+        "AAFF55": "C9EAA7", "AAFFAA": "C7F0C8", "AAFFFF": "C3F9F7", "FF0000": "E35462", "FF0055": "E25874",
+        "FF00AA": "E16AA3", "FF00FF": "DE83DC", "FF5500": "E66E6B", "FF5555": "E6727C", "FF55AA": "E37FA7",
+        "FF55FF": "E194DF", "FFAA00": "F1AA86", "FFAA55": "F1AD93", "FFAAAA": "EFB5B8", "FFAAFF": "ECC3EB",
+        "FFFF00": "FFEEAB", "FFFF55": "FFF1B5", "FFFFAA": "FFF6D3", "FFFFFF": "FFFFFF"
+    };
+    var applySunlightCorrection = function(hex) {
+        if (!hex) return hex;
+        var corrected = SUNLIGHT_CORRECTED[String(hex).replace('#', '').toUpperCase()];
+        return corrected ? ('#' + corrected) : hex;
+    };
+    // A Clay colour value (number, "#RRGGBB" or "0xRRGGBB") -> "#RRGGBB", or fallback
+    var parseClayColor = function(value, fallback) {
+        if (value === undefined || value === null || value === '') return fallback;
+        var hex = typeof value === 'number' ? value.toString(16) : String(value).replace(/^#|^0x/i, '');
+        while (hex.length < 6) hex = '0' + hex;
+        if (hex.length > 6) hex = hex.slice(-6);   // a stray alpha byte
+        if (!/^[0-9a-fA-F]{6}$/.test(hex)) return fallback;
+        return '#' + hex.toUpperCase();
+    };
+    var getColourVal = function(key, fallback) { return parseClayColor(getVal(key), fallback); };
+
+    // The preset themes come from the face's src/pkjs/themes.js, the ONE place they're written
+    // (references/colour-themes.md): index.js hands it over as Clay's userData,
+    //   new Clay(clayConfig, customClay, { autoHandleEvents: false, userData: { themes: require('./themes.js') } })
+    // as { colour: [ {id, name, <slot>: "RRGGBB"...} ], bw: [...] }. Never copy colours into this file.
+    // PREVIEW_THEMES / PREVIEW_BW_THEMES: id -> theme, colours as "#RRGGBB" ("cu" is Custom).
+    var THEMES_FILE = (config.meta && config.meta.userData && config.meta.userData.themes) || { colour: [], bw: [] };
+    // FACE (optional, same as index.js's `fallbacks`): a slot a theme may leave out, and the slot
+    // it borrows then. (None here.)
+    var THEME_FALLBACKS = {};
+    var themeTable = function(list) {
+        var out = {};
+        (list || []).forEach(function(t) {
+            var c = {};
+            Object.keys(t).forEach(function(k) { c[k] = /^[0-9a-fA-F]{6}$/.test(String(t[k])) ? "#" + t[k] : t[k]; });
+            Object.keys(THEME_FALLBACKS).forEach(function(k) { if (c[k] === undefined) c[k] = c[THEME_FALLBACKS[k]]; });
+            out[t.id] = c;
+        });
+        return out;
+    };
+    var PREVIEW_THEMES = themeTable(THEMES_FILE.colour);
+    var PREVIEW_BW_THEMES = themeTable(THEMES_FILE.bw);
+
+    // ---- Custom colours: show only with the custom theme; load a preset into them; remember yours
+    // FACE: the custom theme's items, and which theme slot (themes.js) fills each custom picker.
+    // (A face with day and night themes, like Phoenix vertical, leaves these empty and has its own
+    // loaders and show/hide rule: see colour-themes.md.)
+    var THEME_SELECT_KEYS = ["ThemeSelect", "BWThemeSelect"];          // colour watches / B&W watches
+    var CUSTOM_COLOUR_IDS = ["CUSTOM_COLOURS_HEADING", "LOAD_PRESET", "BW_LOAD_PRESET"];
+    var PRESET_TO_CUSTOM = {
+        BackgroundColor1: "bg", HourDigitsColor: "digits", MinutesHandColor: "hand", MinuteHandShadowColor: "shadow",
+        MajorTickColor: "major", MinorTickColor: "minor", DateColor: "text", BatteryLineColor: "line", BTQTColor: "icons"
+    };
+    var BW_PRESET_TO_CUSTOM = {
+        BWBackgroundColor1: "bg", BWHourDigitsColor: "digits", BWMinHandBatLineColor: "hand", BWMinuteHandShadowColor: "shadow",
+        BWMajorTickColor: "ticks", BWDateColor: "text", BWBTQTColor: "icons"
+    };
+    var BW_CUSTOM_KEYS = Object.keys(BW_PRESET_TO_CUSTOM);
+    var CUSTOM_COLOUR_KEYS = Object.keys(PRESET_TO_CUSTOM).concat(BW_CUSTOM_KEYS);
+
+    var updateCustomColourVisibility = function() {
+        var isCustom = THEME_SELECT_KEYS.some(function(key) {
+            var item = config.getItemByMessageKey(key);
+            return item && item.get() === "cu";
+        });
+        CUSTOM_COLOUR_IDS.forEach(function(id) { setVisible(config.getItemById(id), isCustom); });
+        CUSTOM_COLOUR_KEYS.forEach(function(key) { setVisible(config.getItemByMessageKey(key), isCustom); });
+    };
+
+    var PRESET_LOADERS = [
+        { id: "LOAD_PRESET", set: "colour", keys: Object.keys(PRESET_TO_CUSTOM),
+          colours: function(theme) {
+              var t = PREVIEW_THEMES[theme];
+              if (!t) return null;
+              var out = {};
+              Object.keys(PRESET_TO_CUSTOM).forEach(function(k) { out[k] = t[PRESET_TO_CUSTOM[k]]; });
+              return out;
+          } },
+        { id: "BW_LOAD_PRESET", set: "bw", keys: BW_CUSTOM_KEYS,
+          colours: function(theme) {
+              var t = PREVIEW_BW_THEMES[theme];
+              if (!t) return null;
+              var out = {};
+              Object.keys(BW_PRESET_TO_CUSTOM).forEach(function(k) { out[k] = t[BW_PRESET_TO_CUSTOM[k]]; });
+              return out;
+          } }
+    ];
+
+    // "My previous custom colours": the custom colours as you last set them yourself, kept in the
+    // hidden, phone-only CustomColourMemory setting (kept per watch by watch_settings.js), so loading
+    // a preset can be undone. Colours set by loading a preset don't count.
+    var loadingPreset = false;
+    var readColourMemory = function() {
+        var item = config.getItemByMessageKey("CustomColourMemory");
+        try { return JSON.parse((item && item.get()) || "{}") || {}; } catch (err) { return {}; }
+    };
+    var rememberCustomColours = function(loader) {
+        if (loadingPreset) return;
+        var item = config.getItemByMessageKey("CustomColourMemory");
+        if (!item) return;
+        var memory = readColourMemory(), mine = {};
+        loader.keys.forEach(function(k) {
+            var it = config.getItemByMessageKey(k);
+            if (it) mine[k] = it.get();
+        });
+        memory[loader.set] = mine;
+        item.set(JSON.stringify(memory));
+    };
+    var loadPreset = function(loader) {
+        var pick = config.getItemById(loader.id);
+        var choice = pick && pick.get();
+        if (!choice) return;
+        var values = choice === "mine" ? readColourMemory()[loader.set] : loader.colours(choice);
+        if (values) {
+            loadingPreset = true;
+            try {
+                Object.keys(values).forEach(function(k) {
+                    var it = config.getItemByMessageKey(k), v = values[k];
+                    if (!it || v === undefined || v === null) return;
+                    it.set(typeof v === 'number' ? v : parseInt(String(v).replace(/^#|^0x/i, ''), 16));
+                });
+            } finally {
+                loadingPreset = false;
+            }
+        }
+        pick.set("");   // back to "Choose a preset...", ready for another
+    };
+    var initPresetLoaders = function() {
+        var memoryItem = config.getItemByMessageKey("CustomColourMemory");
+        if (memoryItem) memoryItem.hide();
+        PRESET_LOADERS.forEach(function(loader) {
+            var pick = config.getItemById(loader.id);
+            if (!pick) return;   // (only one of the two is on any watch's page)
+            if (!readColourMemory()[loader.set]) rememberCustomColours(loader);   // last saved = yours
+            pick.on('change', function() { loadPreset(loader); });
+            loader.keys.forEach(function(k) {
+                var it = config.getItemByMessageKey(k);
+                if (it) it.on('change', function() { rememberCustomColours(loader); });
+            });
+        });
+    };
+
+    // =================================================================
+    // Live preview
+    // =================================================================
+    // FACE: each watch's screen. geom picks the face's per-platform layout block (UIConfig in C).
+    var PREVIEW_SCREENS = {
+        aplite:  { w: 144, h: 168, round: false, bw: true,  geom: "bw" },
+        basalt:  { w: 144, h: 168, round: false, bw: false, geom: "default" },
+        chalk:   { w: 180, h: 180, round: true,  bw: false, geom: "round" },
+        diorite: { w: 144, h: 168, round: false, bw: true,  geom: "bw" },
+        emery:   { w: 200, h: 228, round: false, bw: false, geom: "emery" },
+        flint:   { w: 144, h: 168, round: false, bw: true,  geom: "bw" },
+        gabbro:  { w: 260, h: 260, round: true,  bw: false, geom: "gabbro" }
+    };
+    // The watch the preview shows: "Preview watch model" if set, else the connected watch
+    var getPreviewScreen = function() {
+        var override = getVal("PreviewPlatformOverride", "auto");
+        if (override !== "auto" && PREVIEW_SCREENS[override]) return PREVIEW_SCREENS[override];
+        var info = config.meta && config.meta.activeWatchInfo;
+        return PREVIEW_SCREENS[info && info.platform] || PREVIEW_SCREENS.basalt;
+    };
+
+    // (Monologue's own preview is below the font helpers)
+
+    // FACE (optional, prefer PEBBLE_FONTS below): phone fonts as base64 woff2 subsets.
+    // [{ family: "MyFacePreview", b64: "..." }]. Leave empty to use system fonts.
+    var PREVIEW_FONTS = [];
+    // ---- The watch's own fonts (references/clay-settings-page.md, "Fonts that match the watch"):
+    // the face's src/pkjs/preview_fonts.json (made by its tools/preview_fonts.py), handed over by
+    // index.js as Clay's userData ({ fonts: require('./preview_fonts.json') }). Bitmap fonts (system
+    // Gothic/LECO and the face's own TTF resources) are drawn with pebbleText, fctx fonts with
+    // fctxText. Prefer these to PREVIEW_FONTS: a phone font is never quite the watch's.
+    var PEBBLE_FONTS = (config.meta && config.meta.userData && config.meta.userData.fonts) || {};
+
+    // Text as graphics_draw_text draws it: the watch's glyph bitmaps, the line's top at the box's
+    // top, centred or right-aligned by whole pixels (as text_layout.c's prv_line_justify does).
+    // Characters past the box's width aren't drawn: the watch wraps them onto a line the box has
+    // no room for. Characters missing from PEBBLE_FONTS are skipped: add them to the spec.
+    var pebbleText = function(ctx, str, fontName, r, colour, align) {
+        var font = PEBBLE_FONTS[fontName];
+        if (!font) return;
+        var glyphs = [], width = 0, i;
+        for (i = 0; i < str.length; i++) {
+            var g = font.glyphs[str[i]];
+            if (!g) continue;
+            if (width + g[4] > r.w && glyphs.length) break;
+            glyphs.push(g);
+            width += g[4];
+        }
+        var x = r.x;
+        if (align === "right") x += r.w - width;
+        else if (align !== "left") x += Math.floor((r.w - width) / 2);
+        ctx.fillStyle = colour;
+        glyphs.forEach(function(g) {
+            var w = g[0], h = g[1], rowNibbles = Math.ceil(w / 4), bits = g[5];
+            for (var y = 0; y < h; y++) {
+                for (var gx = 0; gx < w; gx++) {
+                    var nib = parseInt(bits.charAt(y * rowNibbles + (gx >> 2)), 16);
+                    if (nib & (8 >> (gx & 3))) ctx.fillRect(x + g[2] + gx, r.y + g[3] + y, 1, 1);
+                }
+            }
+            x += g[4];
+        });
+    };
+
+    // An fctx font at em height px, as fctx_draw_string draws it: centred on x (align "left" /
+    // "right" also work) and anchored on y ("middle" = FTextAnchorMiddle, "baseline", "top").
+    var fctxText = function(ctx, str, fontName, x, y, px, colour, align, anchor) {
+        var font = PEBBLE_FONTS[fontName];
+        if (!font) return;
+        var width = 0, i, g;
+        for (i = 0; i < str.length; i++) { g = font.glyphs[str[i]]; if (g) width += g.adv; }
+        var dx = align === "left" ? 0 : align === "right" ? -width : -width / 2;
+        var dy = anchor === "baseline" ? 0 : anchor === "top" ? font.ascent : font.ascent / 2;
+        ctx.fillStyle = colour;
+        if (typeof Path2D === "undefined") {   // (very old web views)
+            ctx.font = "bold " + px + "px sans-serif";
+            ctx.textAlign = "left"; ctx.textBaseline = "alphabetic";
+            ctx.fillText(str, x + dx * px, y + dy * px);
+            return;
+        }
+        ctx.save();
+        ctx.translate(x + dx * px, y + dy * px);
+        ctx.scale(px, px);
+        for (i = 0; i < str.length; i++) {
+            g = font.glyphs[str[i]];
+            if (!g) continue;
+            ctx.fill(new Path2D(g.d));
+            ctx.translate(g.adv, 0);
+        }
+        ctx.restore();
+    };
+
+    // =================================================================
+    // FACE: Monologue's preview. A copy of the watch's drawing (Monologue.c), step for step and with
+    // the same whole-number maths, so it shows what the watch will. Change both together.
+    // =================================================================
+    // layout.h's numbers. slot: top, right, bottom, left, each
+    //   [x, digits y, AM/PM y, battery y, battery y without the line, line y, logo y, weekday x, day x, date y]
+    // text: sizes of the digits, battery and AM/PM, date, logo.
+    var LAYOUTS = {
+        "emery": {
+            slot: [
+                [100,  57,  57,  52,  58,  66,  70,  88, 121,  57],   // top
+                [150, 114, 114, 100, 106, 114, 118, 142, 175, 110],   // right
+                [100, 171, 171, 157, 163, 172, 176,  88, 121, 164],   // bottom
+                [ 50, 114, 114, 100, 106, 114, 118,  37,  70, 110],   // left
+            ],
+            text: [36, 14, 12, 10], battery_line: 63, logo_wrap: 8, bt_y: 139, qt_y: 138, icon_alone_x: 100, bt_x: 86, qt_x: 114, hand_inset: 1, dial_corner: 20, major_w: 86, major_h: 100, minor_w: 90, minor_h: 104, centre: 9, inner_centre: 2, back_len: 28
+        },
+        "gabbro": {
+            slot: [
+                [130,  65,  65,  52,  58,  66,  71, 118, 151,  65],   // top
+                [195, 130, 130, 116, 122, 130, 134, 172, 205, 126],   // right
+                [130, 195, 195, 173, 179, 188, 193, 118, 151, 189],   // bottom
+                [ 65, 130, 130, 116, 122, 130, 134,  60,  93, 126],   // left
+            ],
+            text: [46, 14, 12, 10], battery_line: 63, logo_wrap: 18, bt_y: 164, qt_y: 163, icon_alone_x: 130, bt_x: 116, qt_x: 144, hand_inset: 11, centre: 11, inner_centre: 3, back_len: 32
+        },
+        "bw": {
+            slot: [
+                [ 72,  27,  36,  36,  40,  49,  52,  64,  87,  37],   // top
+                [108,  69,  78,  71,  75,  84,  87,  98, 121,  79],   // right
+                [ 72, 111, 120, 112, 116, 125, 128,  64,  87, 123],   // bottom
+                [ 36,  69,  78,  71,  75,  84,  87,  30,  53,  79],   // left
+            ],
+            text: [24, 10, 9, 8], battery_line: 51, logo_wrap: 12, bt_y: 119, qt_y: 121, icon_alone_x: 0, bt_x: 33, qt_x: 114, hand_inset: 1, dial_corner: 15, major_w: 62, major_h: 72, minor_w: 66, minor_h: 76, centre: 7, inner_centre: 1, back_len: 22
+        },
+        "round": {
+            slot: [
+                [ 90,  45,  45,  38,  42,  49,  53,  81, 106,  45],   // top
+                [135,  90,  90,  79,  83,  90,  94, 119, 144,  87],   // right
+                [ 90, 135, 135, 124, 128, 135, 139,  81, 106, 129],   // bottom
+                [ 45,  90,  90,  79,  83,  90,  94,  45,  70,  87],   // left
+            ],
+            text: [28, 10, 9, 8], battery_line: 51, logo_wrap: 12, bt_y: 105, qt_y: 106, icon_alone_x: 90, bt_x: 80, qt_x: 100, hand_inset: 11, centre: 7, inner_centre: 1, back_len: 22
+        },
+        "default": {
+            slot: [
+                [ 72,  42,  42,  38,  42,  49,  53,  63,  88,  42],   // top
+                [108,  84,  84,  73,  77,  84,  88,  97, 122,  81],   // right
+                [ 72, 126, 126, 115, 119, 126, 129,  63,  88, 125],   // bottom
+                [ 36,  84,  84,  73,  77,  84,  88,  30,  55,  81],   // left
+            ],
+            text: [24, 10, 9, 8], battery_line: 51, logo_wrap: 12, bt_y: 119, qt_y: 121, icon_alone_x: 0, bt_x: 33, qt_x: 114, hand_inset: 1, dial_corner: 15, major_w: 62, major_h: 72, minor_w: 66, minor_h: 76, centre: 7, inner_centre: 1, back_len: 22
+        }
+    };
+    var ROLE = { digits: 0, battery: 1, date: 2, logo: 3 };
+    var SLOT_NAMES = ["Top", "Right", "Bottom", "Left"];
+    var X = 0, DIGITS_Y = 1, AMPM_Y = 2, BATTERY_Y = 3, BATTERY_ALONE_Y = 4, LINE_Y = 5, LOGO_Y = 6, WEEKDAY_X = 7, DAY_X = 8, DATE_Y = 9;
+    var BITMAP_CAP_MIDDLE = { C: [31, 13, 11, 10], J: [29, 12, 11, 10] };   // half pixels
+    var CAP_HEIGHT = { C: 806 / 1152, J: 904 / 1152 };                      // of the em, as in the .ffont files
+    var FIX = 16;
+    var idiv = function(a, b) { var q = a / b; return q < 0 ? Math.ceil(q) : Math.floor(q); };   // C's division
+
+    // What the preview shows: 9:50 (a single-figure hour, so the leading zero settings show),
+    // Wednesday 30 September (week 40), 80% battery, both icons
+    var SAMPLE = { hour: 9, minute: 50, weekday: 3, month: 8, day: 30, week: 40, battery: 80, ampm: "AM" };
+    // weekday.c's and month.c's names (date_names.json, through index.js), by language
+    var DATE_NAMES = (config.meta && config.meta.userData && config.meta.userData.dates) || {};
+    var WEEK_WORDS = { es: "SEM", fr: "SEM", pt: "SEM", it: "SETT", de: "KW", sv: "V", da: "UGE", no: "UKE", nb: "UKE", fi: "VK", nl: "WK" };
+    var DATE_KEYS = ["DateTop", "DateRight", "DateBottom", "DateLeft"];
+    var FALLBACK_NAMES = { weekdays: ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"],
+                           months: ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"] };
+    // prv_date_text: a date in one of the formats
+    var dateText = function(m, format, shortMonth, weekday, month, day, week) {
+        var name = m.names.months[month];
+        if (shortMonth) name = name.slice(0, 3);
+        return [m.names.weekdays[weekday] + " " + day, name + " " + day, day + " " + name, String(day), (day < 10 ? "0" : "") + day,
+                (WEEK_WORDS[m.language] || "WK") + " " + week, m.names.weekdays[weekday], name][format];
+    };
+
+    // 12h or 24h: the page can't ask the watch, so the preview opens on 12h and the switch under it
+    // changes it. The leading zero settings each belong to one of the two, so changing one switches
+    // to its clock (initFaceRules).
+    var preview24h = false;
+    var clockButtons = null;
+    var showClock = function(is24h) {
+        preview24h = is24h;
+        if (clockButtons) clockButtons.forEach(function(b) {
+            var on = b.is24h === is24h;
+            b.el.style.background = on ? "#ff4700" : "#484848";
+            b.el.style.color = on ? "#fff" : "#bbb";
+            b.el.setAttribute("aria-pressed", on ? "true" : "false");
+        });
+        drawPreview();
+    };
+
+    var getPreviewModel = function() {
+        var screen = getPreviewScreen();
+        var bw = screen.bw;
+        var L = LAYOUTS[screen.geom];
+        var theme = (bw ? PREVIEW_BW_THEMES : PREVIEW_THEMES)[getVal(bw ? "BWThemeSelect" : "ThemeSelect", "wh")];
+        var map = bw ? BW_PRESET_TO_CUSTOM : PRESET_TO_CUSTOM;
+        var c = {};
+        Object.keys(map).forEach(function(key) {
+            var colour = theme ? theme[map[key]] : getColourVal(key, "#000000");
+            c[map[key]] = bw ? colour : applySunlightCorrection(colour);
+        });
+        if (bw) { c.major = c.minor = c.ticks; c.line = c.hand; }
+        if (!getBoolVal(bw ? "BWShadowOn" : "ShadowOn", true)) c.shadow = c.bg;
+        var m = {
+            w: screen.w, h: screen.h, round: screen.round, bw: bw, colours: c, L: L,
+            scales: getVal("PreviewPlatformOverride", "auto") === "aplite" ? false : !!config.getItemByMessageKey("SizeTop"),
+            font: String(getVal("Font", "1")) === "2" ? "J" : "C",
+            roundDial: screen.round || getBoolVal("ForegroundShape", true),
+            digitalHour: getBoolVal("DigitalHour", true),
+            major: getBoolVal("showMajorTick", true), minor: getBoolVal("showMinorTick", true),
+            minorCount: getIntVal("MinorTickCount", 60),
+            battery: getBoolVal("EnableBattery", true),
+            line: getBoolVal("EnableBatteryLine", true),
+            icons: getBoolVal("ShowBTQTIcons", true),
+            thickness: getIntVal("HandThickness", 2), centre: getIntVal("CentreSize", L.centre),
+            inner: getIntVal("InnerCentreSize", L.inner_centre), end: getIntVal("BackSize", 4), endLength: getIntVal("BackLen", L.back_len)
+        };
+        m.shows = SLOT_NAMES.map(function(n, i) { return getVal("Pos" + n, ["lo", "ap", "dt", "hr"][i]); });
+        m.sizes = SLOT_NAMES.map(function(n) { return m.scales ? getIntVal("Size" + n, 100) : 100; });
+        m.logoText = String(getVal("LogoText", "monologue")).slice(0, 17);
+        if (m.font === "J") m.logoText = m.logoText.toUpperCase();
+        m.is24h = preview24h;
+        var zero = preview24h ? !getBoolVal("RemoveZero24h", false) : getBoolVal("AddZero12h", false);
+        var hour = (zero && SAMPLE.hour < 10 ? "0" : "") + SAMPLE.hour;
+        m.digits = m.digitalHour ? hour : (SAMPLE.minute < 10 ? "0" : "") + SAMPLE.minute;
+        // the date language, or with "auto" the watch's own (as weekday.c: whole locales only)
+        var locale = getVal("DateLanguage", "auto"), info = config.meta && config.meta.activeWatchInfo;
+        if (locale === "auto") locale = (info && info.language) || "en_US";
+        m.language = locale.slice(0, 2);
+        var known = ["es_ES", "fr_FR", "de_DE", "it_IT", "pt_PT", "sv_SE", "nl_NL", "da_DK", "no_NO", "fi_FI"].indexOf(locale) >= 0;
+        m.names = DATE_NAMES[known ? m.language : "en"] || FALLBACK_NAMES;
+        m.dates = DATE_KEYS.map(function(key) { return getIntVal(key, 0); });
+        placeSlots(m);
+        return m;
+    };
+
+    // ---- Sizes (prv_slot_box, prv_box_fits, prv_fit_slot): 16ths of a pixel, as on the watch
+    var textWidth = function(m, role, text) {
+        var glyphs = (PEBBLE_FONTS[m.font] || { glyphs: {} }).glyphs, width = 0;
+        for (var i = 0; i < text.length; i++) { if (glyphs[text[i]]) width += Math.round(glyphs[text[i]].adv * 1152); }
+        return idiv(width * m.L.text[role] * FIX, 1152);
+    };
+    var capHeight = function(m, role) { return idiv(Math.round(CAP_HEIGHT[m.font] * 1152) * m.L.text[role] * FIX, 1152); };
+    var capMiddle = function(m, role, y, fromMiddle) {
+        if (m.bw) return y * FIX + BITMAP_CAP_MIDDLE.C[role] * FIX / 2;
+        return y * FIX + idiv(m.L.text[role] * FIX * (fromMiddle ? 58 : 519), 1152);
+    };
+    var dateX = function(m, l, day) {
+        var closer = m.font === "J" ? idiv(m.L.text[ROLE.date], m.bw ? 8 : 4) : 0;
+        return day ? l[DAY_X] - closer : l[WEEKDAY_X] + closer;
+    };
+    var wrapLogo = function(m) {   // [line] or [line 1, line 2]
+        if (m.logoText.length <= m.L.logo_wrap) return [m.logoText];
+        for (var i = m.L.logo_wrap; i > 0; i--) {
+            if (m.logoText[i] === ' ') return [m.logoText.slice(0, i), m.logoText.slice(i + 1)];
+        }
+        return [m.logoText];
+    };
+    var showsBattery = function(m, slot) { return m.shows[slot] === "lo" || m.shows[slot] === "ba"; };
+    var showsLogo = function(m, slot) { return m.shows[slot] === "lo" || m.shows[slot] === "lg"; };
+    var logoWidth = function(m, slot, text) {   // prv_logo_width
+        var oneWord = text.indexOf(" ") < 0;
+        if (slot === 0 || slot === 2) return oneWord ? 100 : 68;
+        return oneWord ? m.w / 2 : m.w / 2 - 8;
+    };
+    var secondLogoLine = function(m, slot) {   // prv_logo_second_line
+        if (m.bw && m.sizes[slot] === 100) { var b = bitmapLogoLines(m, slot); return (b.lines.length - 1) * b.height * FIX; }
+        return wrapLogo(m)[1] !== undefined ? (m.L.text[ROLE.logo] + 2) * FIX : 0;
+    };
+    var batteryLogoExtent = function(m, slot, l) {   // prv_battery_logo_extent
+        var capPct = m.font === "J" ? 78 : 70, middle, half;
+        var value = showsBattery(m, slot) && m.battery, line = showsBattery(m, slot) && m.line;
+        var e = { top: (l[LINE_Y] + 1) * FIX, bottom: (l[LINE_Y] + 1) * FIX };
+        if (value) {
+            middle = capMiddle(m, ROLE.battery, line ? l[BATTERY_Y] : l[BATTERY_ALONE_Y], false);
+            half = idiv(m.L.text[ROLE.battery] * FIX * capPct, 200);
+            e.top = middle - half;
+            if (!line) e.bottom = middle + half;
+        }
+        if (line) { e.bottom += FIX; if (!value) e.top -= FIX; }
+        if (showsLogo(m, slot)) {
+            middle = capMiddle(m, ROLE.logo, l[LOGO_Y], false);
+            half = idiv(m.L.text[ROLE.logo] * FIX * capPct, 200);
+            if (!value && !line) e.top = middle - half;
+            e.bottom = middle + half + secondLogoLine(m, slot);
+        }
+        return e;
+    };
+    // Widths as the position is drawn: bitmap fonts at 100% on black & white watches (prv_width)
+    var drawnWidth = function(m, slot, role, text) {
+        if (!m.bw || m.sizes[slot] !== 100) return textWidth(m, role, text);
+        var font = PEBBLE_FONTS[m.font + m.L.text[role]], w = 0;
+        for (var i = 0; i < text.length; i++) { var g = font && font.glyphs[text[i]]; if (g) w += g[4]; }
+        return w * FIX;
+    };
+    var widestDate = function(m, slot, role) {
+        var widest = 0;
+        for (var i = 0; i < 12; i++) widest = Math.max(widest, drawnWidth(m, slot, role, dateText(m, m.dates[slot], m.shortMonth[slot], i % 7, i, 30, 30)));
+        return widest;
+    };
+    var placeDate = function(m, slot, l) {   // prv_place_date
+        m.dateRole[slot] = ROLE.date;
+        m.shortMonth[slot] = false;
+        if (!m.dates[slot] || slot === 0 || slot === 2) return;
+        var half = m.w / 2, inner = m.centre + 3;
+        var outer = (m.round ? half - 16 : m.roundDial ? half - 3 : m.L.major_w) - 1;
+        var width = idiv(widestDate(m, slot, ROLE.date), FIX) + 1;
+        if (width > outer - inner) {
+            m.shortMonth[slot] = true;
+            width = idiv(widestDate(m, slot, ROLE.date), FIX) + 1;
+        }
+        if (width > outer - inner) {
+            m.dateRole[slot] = ROLE.logo;
+            width = idiv(widestDate(m, slot, ROLE.logo), FIX) + 1;
+        }
+        var fromMiddle = slot === 1 ? l[X] - half : half - l[X], halfWidth = idiv(width, 2);
+        if (fromMiddle - halfWidth < inner) fromMiddle = inner + halfWidth;
+        if (fromMiddle + halfWidth > outer) fromMiddle = outer - halfWidth;
+        l[X] = slot === 1 ? half + fromMiddle : half - fromMiddle;
+    };
+    // A battery or logo on its own goes to the middle of its position (prv_place_slot)
+    var placeSlots = function(m) {
+        m.dateRole = [];
+        m.shortMonth = [];
+        m.slot = m.L.slot.map(function(fixed, slot) {
+            var l = fixed.slice();
+            if (m.shows[slot] === "dt") { placeDate(m, slot, l); return l; }
+            if (showsBattery(m, slot) === showsLogo(m, slot)) return l;
+            var e = batteryLogoExtent(m, slot, l);
+            var move = capMiddle(m, ROLE.battery, l[AMPM_Y], true) - idiv(e.top + e.bottom, 2);
+            var px = idiv(move + (move < 0 ? -FIX / 2 : FIX / 2), FIX);
+            [BATTERY_Y, BATTERY_ALONE_Y, LINE_Y, LOGO_Y].forEach(function(y) { l[y] += px; });
+            if (m.w === 144 && showsLogo(m, slot)) l[X] += slot === 1 ? 2 : slot === 3 ? -2 : 0;
+            return l;
+        });
+    };
+    var slotBox = function(m, slot) {
+        var l = m.slot[slot], shows = m.shows[slot], box = { cx: l[X] * FIX };
+        if (shows === "hr" || shows === "ap") {
+            var digits = shows === "hr", role = digits ? ROLE.digits : ROLE.battery;
+            box.cy = capMiddle(m, role, digits ? l[DIGITS_Y] : l[AMPM_Y], true);
+            box.left = box.right = idiv(textWidth(m, role, digits ? "00" : "AM"), 2);
+            box.top = box.bottom = idiv(capHeight(m, role), 2);
+            return box;
+        }
+        if (shows === "dt" && m.dates[slot]) {
+            var role = m.dateRole[slot];
+            box.cy = capMiddle(m, role, l[DATE_Y], false);
+            box.left = box.right = idiv(widestDate(m, slot, role), 2);
+            box.top = box.bottom = idiv(capHeight(m, role), 2);
+            return box;
+        }
+        if (shows === "dt") {
+            var weekday = 0, day = textWidth(m, ROLE.date, "30");
+            m.names.weekdays.forEach(function(d) { weekday = Math.max(weekday, textWidth(m, ROLE.date, d)); });
+            var from = dateX(m, l, false) * FIX - idiv(weekday, 2), to = dateX(m, l, true) * FIX + idiv(day, 2);
+            box.cx = idiv(from + to, 2);
+            box.cy = capMiddle(m, ROLE.date, l[DATE_Y], false);
+            box.left = box.right = idiv(to - from, 2);
+            box.top = box.bottom = idiv(capHeight(m, ROLE.date), 2);
+            return box;
+        }
+        var battery = showsBattery(m, slot), logo = showsLogo(m, slot);
+        if (battery || logo) {
+            var width = battery && m.line ? m.L.battery_line * FIX : 0;
+            if (battery && m.battery) width = Math.max(width, textWidth(m, ROLE.battery, "100"));
+            if (logo) wrapLogo(m).forEach(function(t) { width = Math.max(width, textWidth(m, ROLE.logo, t)); });
+            box.cy = battery && logo ? (l[LINE_Y] + 1) * FIX : capMiddle(m, ROLE.battery, l[AMPM_Y], true);
+            var e = batteryLogoExtent(m, slot, l);
+            box.top = box.cy - e.top;
+            box.bottom = e.bottom - box.cy;
+            box.left = box.right = idiv(width, 2);
+            return box;
+        }
+        return null;
+    };
+    var hitsIcon = function(x, y, l, t, r, b) {
+        return r > (x - 8) * FIX && l < (x + 8) * FIX && b > (y - 1) * FIX && t < (y + 17) * FIX;
+    };
+    var boxFits = function(m, slot, l, t, r, b) {
+        var L = m.L, cx = m.w * FIX / 2, cy = m.h * FIX / 2, top = 0, right = 1, bottom = 2, left = 3;
+        var empty = function(s) { return m.shows[s] === "em"; };
+        if (l < 2 * FIX || t < 2 * FIX || r > (m.w - 2) * FIX || b > (m.h - 2) * FIX) return false;
+        if (m.roundDial) {
+            var radius = m.h / 2 - (m.major ? 16 : m.minor ? 8 : 0) - 1;
+            var x = idiv(Math.max(cx - l, r - cx), FIX), y = idiv(Math.max(cy - t, b - cy), FIX);
+            if (x * x + y * y > radius * radius) return false;
+        } else if (m.major || m.minor) {
+            var halfW = m.major ? L.major_w : L.minor_w, halfH = m.major ? L.major_h : L.minor_h;
+            if (Math.max(cx - l, r - cx) > (halfW - 1) * FIX || Math.max(cy - t, b - cy) > (halfH - 1) * FIX) return false;
+        }
+        var hub = (m.centre + 2) * FIX;
+        if ((slot === top && b > cy - hub) || (slot === bottom && t < cy + hub) ||
+            (slot === left && r > cx - hub) || (slot === right && l < cx + hub)) return false;
+        var side = idiv(m.h * FIX, 10);
+        if (slot === top || slot === bottom) {
+            if (!(empty(left) && empty(right)) && (slot === top ? b > cy - side : t < cy + side)) return false;
+        } else if ((!empty(top) && t < cy - side) || (!empty(bottom) && b > cy + side)) return false;
+        return !(m.icons && (hitsIcon(L.bt_x, L.bt_y, l, t, r, b) || hitsIcon(L.qt_x, L.qt_y, l, t, r, b)));
+    };
+    var fitSlot = function(m, slot, box) {
+        var wanted = m.sizes[slot];
+        if (wanted <= 100 || !box) return { pct: Math.min(wanted, 100), dx: 0, dy: 0 };
+        var sideways = slot === 1 || slot === 3;
+        for (var pct = wanted; pct > 100; pct -= 5) {
+            for (var i = 0; i <= 32; i++) {
+                var move = idiv(i + 1, 2) * (i % 2 ? 1 : -1), dx = sideways ? move : 0, dy = sideways ? 0 : move;
+                var x = box.cx + dx * FIX, y = box.cy + dy * FIX;
+                if (boxFits(m, slot, x - idiv(box.left * pct, 100), y - idiv(box.top * pct, 100),
+                            x + idiv(box.right * pct, 100), y + idiv(box.bottom * pct, 100))) return { pct: pct, dx: dx, dy: dy };
+            }
+        }
+        return { pct: 100, dx: 0, dy: 0 };
+    };
+
+    // ---- The dial's shapes (MathUtils.c)
+    var cosOf = function(deg) { return Math.round(Math.cos(deg * Math.PI / 180) * 65535); };
+    var sinOf = function(deg) { return Math.round(Math.sin(deg * Math.PI / 180) * 65535); };
+    var polar = function(c, deg, distance) {
+        return { x: c.x + idiv(distance * cosOf(deg), 65536), y: c.y + idiv(distance * sinOf(deg), 65536) };
+    };
+    var rectEdge = function(c, deg, w, h, overrun) {   // the screen's edge, and a bit beyond
+        var dx = Math.cos(deg * Math.PI / 180), dy = Math.sin(deg * Math.PI / 180), t = Infinity;
+        if (Math.abs(dx) > 1e-6) t = Math.min(t, (dx > 0 ? w - 1 - c.x : c.x) / Math.abs(dx));
+        if (Math.abs(dy) > 1e-6) t = Math.min(t, (dy > 0 ? h - 1 - c.y : c.y) / Math.abs(dy));
+        return { x: Math.round(c.x + dx * (t + overrun)), y: Math.round(c.y + dy * (t + overrun)) };
+    };
+    var roundedRectEdge = function(c, deg, halfW, halfH, r) {
+        var dx = Math.cos(deg * Math.PI / 180), dy = Math.sin(deg * Math.PI / 180), t = Infinity;
+        if (Math.abs(dx) > 1e-6) t = Math.min(t, (dx > 0 ? halfW - 1 : halfW) / Math.abs(dx));
+        if (Math.abs(dy) > 1e-6) t = Math.min(t, (dy > 0 ? halfH - 1 : halfH) / Math.abs(dy));
+        var px = dx * t, py = dy * t, inW = halfW - r, inH = halfH - r;
+        if (Math.abs(px) > inW && Math.abs(py) > inH) {
+            var ox = px > 0 ? inW : -inW, oy = py > 0 ? inH : -inH, ex = px - ox, ey = py - oy, len = Math.sqrt(ex * ex + ey * ey);
+            if (len > 0) { px = ox + ex * r / len; py = oy + ey * r / len; }
+        }
+        return { x: c.x + Math.round(px), y: c.y + Math.round(py) };
+    };
+
+    // ---- Drawing
+    var strokeLine = function(ctx, a, b, width, colour) {
+        ctx.strokeStyle = colour;
+        ctx.lineWidth = width;
+        ctx.lineCap = "round";
+        ctx.beginPath();
+        ctx.moveTo(a.x + 0.5, a.y + 0.5);   // (a watch pixel's middle)
+        ctx.lineTo(b.x + 0.5, b.y + 0.5);
+        ctx.stroke();
+    };
+    var fillCircle = function(ctx, c, r, colour) {
+        ctx.fillStyle = colour;
+        ctx.beginPath();
+        ctx.arc(c.x + 0.5, c.y + 0.5, r + 0.5, 0, 2 * Math.PI);
+        ctx.fill();
+    };
+    // Black & white watches show grey as a checkerboard
+    var bwPaint = function(ctx, m, colour) {
+        if (!m.bw || (colour !== "#555555" && colour !== "#AAAAAA")) return colour;
+        var tile = document.createElement("canvas");
+        tile.width = tile.height = 2;
+        var t = tile.getContext("2d");
+        t.fillStyle = "#FFFFFF"; t.fillRect(0, 0, 2, 2);
+        t.fillStyle = "#000000"; t.fillRect(0, 0, 1, 1); t.fillRect(1, 1, 1, 1);
+        ctx.imageSmoothingEnabled = false;
+        return ctx.createPattern(tile, "repeat");
+    };
+
+    // One piece of a position's text (prv_draw_text)
+    var drawText = function(ctx, m, slot, fit, box, role, text, x, y, fromMiddle, colour) {
+        if (m.bw && m.sizes[slot] === 100) {   // bitmap fonts
+            var middles = BITMAP_CAP_MIDDLE;
+            var width = role === ROLE.logo && showsLogo(m, slot) ? logoWidth(m, slot, text) : 120;
+            pebbleText(ctx, text, m.font + m.L.text[role],
+                       { x: x - width / 2, y: y + idiv(middles.C[role] - middles[m.font][role], 2), w: width, h: 40 }, colour, "center");
+            return;
+        }
+        var px = m.L.text[role] * fit.pct / 100;
+        var dx = x * FIX - box.cx, dy = capMiddle(m, role, y, fromMiddle) - box.cy;
+        var middleX = (box.cx + fit.dx * FIX + idiv(dx * fit.pct, 100)) / FIX, middleY = (box.cy + fit.dy * FIX + idiv(dy * fit.pct, 100)) / FIX;
+        fctxText(ctx, text, m.font, middleX, middleY + CAP_HEIGHT[m.font] * px / 2, px, colour, "center", "baseline");
+    };
+    // graphics_draw_text's own wrapping, for the bitmap logo: as many words as fit on each line
+    var bitmapLogoLines = function(m, slot) {
+        var font = PEBBLE_FONTS[m.font + m.L.text[ROLE.logo]], width = logoWidth(m, slot, m.logoText);
+        var widthOf = function(t) { var w = 0; for (var i = 0; i < t.length; i++) { var g = font && font.glyphs[t[i]]; if (g) w += g[4]; } return w; };
+        var lines = [""];
+        m.logoText.split(" ").forEach(function(word) {
+            var line = lines[lines.length - 1], longer = line ? line + " " + word : word;
+            if (line && widthOf(longer) > width) lines.push(word); else lines[lines.length - 1] = longer;
+        });
+        return { lines: lines, height: font ? font.height : 10 };
+    };
+
+    var drawSlot = function(ctx, m, slot) {
+        var shows = m.shows[slot], l = m.slot[slot], c = m.colours, box = slotBox(m, slot);
+        if (!box) return;
+        var fit = fitSlot(m, slot, box);
+        var text = function(role, t, x, y, fromMiddle, colour) { drawText(ctx, m, slot, fit, box, role, t, x, y, fromMiddle, colour); };
+        if (shows === "hr") {
+            text(ROLE.digits, m.digits, l[X], l[DIGITS_Y], true, c.digits);
+        } else if (shows === "ap" && !m.is24h) {   // (the watch hides it on a 24h clock)
+            text(ROLE.battery, SAMPLE.ampm, l[X], l[AMPM_Y], true, c.digits);
+        } else if (shows === "dt" && m.dates[slot]) {
+            text(m.dateRole[slot], dateText(m, m.dates[slot], m.shortMonth[slot], SAMPLE.weekday, SAMPLE.month, SAMPLE.day, SAMPLE.week), l[X], l[DATE_Y], false, c.text);
+        } else if (shows === "dt") {
+            text(ROLE.date, m.names.weekdays[SAMPLE.weekday], dateX(m, l, false), l[DATE_Y], false, c.text);
+            text(ROLE.date, String(SAMPLE.day), dateX(m, l, true), l[DATE_Y], false, c.text);
+        } else {
+            var battery = showsBattery(m, slot);
+            if (battery && m.battery) text(ROLE.battery, String(SAMPLE.battery), l[X], m.line ? l[BATTERY_Y] : l[BATTERY_ALONE_Y], false, c.text);
+            if (showsLogo(m, slot)) {
+                var lines = wrapLogo(m), step = m.L.text[ROLE.logo] + 2;
+                if (m.bw && m.sizes[slot] === 100) { var b = bitmapLogoLines(m, slot); lines = b.lines; step = b.height; }
+                lines.forEach(function(t, i) { text(ROLE.logo, t, l[X], l[LOGO_Y] + i * step, false, c.text); });
+            }
+            if (battery && m.line) {
+                var width = idiv(idiv(SAMPLE.battery * m.L.battery_line, 100) * fit.pct, 100);
+                var lineMiddle = box.cy + idiv(((l[LINE_Y] + 1) * FIX - box.cy) * fit.pct, 100);
+                var lineY = idiv(lineMiddle + FIX / 2, FIX) - 1 + fit.dy;
+                ctx.fillStyle = c.line;
+                ctx.fillRect(l[X] + fit.dx - idiv(width, 2), lineY, width, 2);
+            }
+        }
+    };
+
+    var paintPreview = function(ctx, m, scale) {
+        var c = m.colours, L = m.L, centre = { x: m.w / 2, y: m.h / 2 };
+        ctx.fillStyle = bwPaint(ctx, m, c.bg);
+        ctx.fillRect(0, 0, m.w, m.h);
+
+        // ticks
+        var tick = function(deg, major, colour) {
+            var from, to, length = major ? 16 : 8;
+            if (m.roundDial) {
+                from = polar(centre, deg, m.h / 2 - length);
+                to = polar(centre, deg, m.h / 2);
+            } else {
+                from = roundedRectEdge(centre, deg, major ? L.major_w : L.minor_w, major ? L.major_h : L.minor_h, L.dial_corner);
+                to = rectEdge(centre, deg, m.w, m.h, 10);
+            }
+            strokeLine(ctx, from, to, major ? 3 : 1, colour);
+        };
+        var i;
+        if (m.minor) for (i = 0; i < m.minorCount; i++) tick(i * 360 / m.minorCount, false, c.minor);
+        if (m.major) for (i = 0; i < 12; i++) tick(i * 30 - 90, true, i % 3 ? c.minor : c.major);
+
+        if (m.icons) {
+            pebbleText(ctx, "z", "ICONS", { x: L.bt_x - 16, y: L.bt_y, w: 32, h: 20 }, c.icons, "center");
+            pebbleText(ctx, "\uE061", "ICONS", { x: L.qt_x - 16, y: L.qt_y, w: 32, h: 20 }, c.icons, "center");
+        }
+        for (i = 0; i < 4; i++) drawSlot(ctx, m, i);
+
+        // the hand, over its shadow
+        var angle = m.digitalHour ? SAMPLE.minute * 6 - 90 : (SAMPLE.hour % 12) * 30 + idiv(SAMPLE.minute, 2) - 90;
+        var back = polar(centre, angle + 180, m.endLength);
+        var tip = m.roundDial ? polar(centre, angle, m.w / 2 - L.hand_inset) :
+                                roundedRectEdge(centre, angle, m.w / 2 - 10, m.h / 2 - 10, L.dial_corner);
+        var shifted = function(p) { return { x: p.x + 2, y: p.y + 2 }; };
+        var shadow = bwPaint(ctx, m, c.shadow);
+        strokeLine(ctx, shifted(back), shifted(tip), m.bw ? m.thickness * 2 : m.thickness, shadow);
+        fillCircle(ctx, shifted(back), m.end, shadow);
+        fillCircle(ctx, shifted(centre), m.centre, shadow);
+        strokeLine(ctx, back, tip, m.thickness, c.hand);
+        fillCircle(ctx, back, m.end, c.hand);
+        fillCircle(ctx, centre, m.centre, c.hand);
+        fillCircle(ctx, centre, m.inner, bwPaint(ctx, m, c.bg));
+    };
+
+    // Every setting that changes the preview
+    var PREVIEW_WATCHED_KEYS = ["PreviewPlatformOverride", "ThemeSelect", "BWThemeSelect", "ShadowOn", "BWShadowOn", "Font",
+        "DigitalHour", "ForegroundShape", "PosTop", "PosRight", "PosBottom", "PosLeft", "SizeTop", "SizeRight", "SizeBottom", "SizeLeft",
+        "DateTop", "DateRight", "DateBottom", "DateLeft", "DateLanguage",
+        "AddZero12h", "RemoveZero24h", "EnableBattery", "EnableBatteryLine", "LogoText", "showMajorTick", "showMinorTick", "MinorTickCount",
+        "HandThickness", "CentreSize", "InnerCentreSize", "BackSize", "BackLen", "ShowBTQTIcons"].concat(CUSTOM_COLOUR_KEYS);
+    // Text boxes to redraw on as the user types (they only send 'change' on losing focus)
+    var PREVIEW_TYPED_KEYS = ["LogoText"];
+
+    var previewFontsReady = null;
+    var loadPreviewFonts = function() {
+        if (previewFontsReady) return previewFontsReady;
+        if (!PREVIEW_FONTS.length || typeof FontFace === 'undefined' || !document.fonts) {
+            previewFontsReady = Promise.resolve();
+            return previewFontsReady;
+        }
+        previewFontsReady = Promise.all(PREVIEW_FONTS.map(function(f) {
+            return new FontFace(f.family, "url(data:font/woff2;base64," + f.b64 + ")").load();
+        })).then(function(faces) {
+            faces.forEach(function(face) { document.fonts.add(face); });
+        }).catch(function(err) {
+            console.error("Preview font load failed, falling back to system fonts:", err);
+        });
+        return previewFontsReady;
+    };
+
+    // ---- Canvas placement ----
+    // Every "text" item in config.js whose id starts with WATCH_PREVIEW becomes a preview canvas.
+    // The first is pinned to the top of the page: moved out of its "text" item (whose small box
+    // would leave it no room to stay put) to sit directly in Clay's page-long <form>, with
+    // position: sticky. If the web view takes that, the other previews are hidden; if not, they
+    // stay spread down the page.
+    var PREVIEW_ANCHOR_IDS = ["WATCH_PREVIEW", "WATCH_PREVIEW_2", "WATCH_PREVIEW_3", "WATCH_PREVIEW_4"];   // (older Clay)
+    var getPreviewAnchorIds = function() {
+        if (typeof config.getAllItems !== 'function') return PREVIEW_ANCHOR_IDS;
+        var ids = [];
+        config.getAllItems().forEach(function(item) {
+            if (item.id && /^WATCH_PREVIEW/.test(item.id) && ids.indexOf(item.id) === -1) ids.push(item.id);
+        });
+        return ids;
+    };
+
+    var previewInstances = [];   // [{ id, canvas, ctx, pinned, sizeIcon }]
+    var previewBuiltIds = [];
+    var stickyPreview = false;
+    var PREVIEW_SMALL_PCT = 60;   // the pinned preview's size, folded
+    var previewSmall = true;
+    try { previewSmall = window.localStorage.getItem(FACE_ID + "PreviewFull") !== "1"; } catch (e) { /* default */ }
+
+    var sizeIconSvg = function(d) {
+        return '<svg viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="#FFFFFF" stroke-width="2" ' +
+               'stroke-linecap="round" stroke-linejoin="round"><path d="' + d + '"/></svg>';
+    };
+    var SIZE_ICON_EXPAND = sizeIconSvg("M12 3h5v5M17 3l-6 6M8 17H3v-5M3 17l6-6");
+    var SIZE_ICON_SHRINK = sizeIconSvg("M16 9h-5V4M11 9l6-6M4 11h5v5M9 11l-6 6");
+    var previewCssWidth = function(inst, w) {
+        return inst.pinned && previewSmall ? Math.round(w * PREVIEW_SMALL_PCT / 100) : w;
+    };
+
+    // Moves the first preview's wrapper to the top of the form and pins it. True if it pinned.
+    var pinPreview = function(wrapper, item) {
+        var form = document.getElementById ? document.getElementById("main-form") : null;
+        if (!form || !wrapper.style || !window.getComputedStyle) return false;
+        var top = wrapper;
+        while (top && top.parentNode !== form) top = top.parentNode;
+        if (!top) return false;
+        wrapper.style.position = '-webkit-sticky';
+        wrapper.style.position = 'sticky';
+        wrapper.style.top = '0';
+        wrapper.style.zIndex = '50';   // under the colour picker (100)
+        wrapper.style.padding = '8px 0';
+        var bodyStyle = window.getComputedStyle(document.body);   // full width, over the body's padding
+        wrapper.style.marginLeft = '-' + bodyStyle.paddingLeft;
+        wrapper.style.marginRight = '-' + bodyStyle.paddingRight;
+        wrapper.style.background = bodyStyle.backgroundColor || '#333333';
+        wrapper.style.boxShadow = '0 2px 6px rgba(0, 0, 0, 0.5)';
+        form.insertBefore(wrapper, top);
+        var pos = window.getComputedStyle(wrapper).position;
+        if (pos !== 'sticky' && pos !== '-webkit-sticky') return false;
+        if (item) item.hide();   // the anchor's now-empty box
+        return true;
+    };
+
+    var ensurePreviewCanvases = function() {
+        var anchorIds = getPreviewAnchorIds();
+        var spares = [];
+        for (var i = 0; i < anchorIds.length; i++) {
+            var id = anchorIds[i];
+            if (previewBuiltIds.indexOf(id) >= 0) continue;
+            // A "text" item's id is a ClayItem property, not an HTML id: go through its
+            // $manipulatorTarget (the inner <p>)
+            var anchor = config.getItemById(id);
+            var container = anchor && anchor.$manipulatorTarget ? (anchor.$manipulatorTarget[0] || anchor.$manipulatorTarget) : null;
+            if (!container || !container.parentNode) continue;   // not in this watch's page
+
+            var wrapper = document.createElement('div');
+            wrapper.style.display = 'flex';
+            wrapper.style.justifyContent = 'center';
+            wrapper.style.padding = '12px 0';
+            var canvas = document.createElement('canvas');
+            canvas.style.height = 'auto';
+            canvas.style.maxWidth = '100%';
+            canvas.style.border = '1px solid #888';
+            wrapper.appendChild(canvas);
+            container.parentNode.replaceChild(wrapper, container);
+
+            previewBuiltIds.push(id);
+            var inst = { id: id, canvas: canvas, ctx: canvas.getContext('2d'), pinned: false };
+            if (previewBuiltIds.length === 1) {
+                var pinned = false;
+                try { pinned = pinPreview(wrapper, anchor); } catch (e) { console.error("Couldn't pin the preview:", e); }
+                if (pinned) {
+                    stickyPreview = inst.pinned = true;
+                    var toggleSize = function() {
+                        previewSmall = !previewSmall;
+                        try { window.localStorage.setItem(FACE_ID + "PreviewFull", previewSmall ? "0" : "1"); } catch (e) { /* memory only */ }
+                        drawPreview();
+                    };
+                    // The size icon sits just off the canvas's bottom-right corner: beside the face,
+                    // not over it (outside the circle on round watches)
+                    var holder = document.createElement('div');
+                    holder.style.position = 'relative';
+                    holder.style.display = 'inline-block';
+                    holder.style.lineHeight = '0';
+                    wrapper.replaceChild(holder, canvas);
+                    holder.appendChild(canvas);
+                    var icon = document.createElement('div');
+                    icon.style.position = 'absolute';
+                    icon.style.left = '100%';
+                    icon.style.bottom = '0';
+                    icon.style.marginLeft = '6px';
+                    icon.style.padding = '4px';
+                    icon.style.opacity = '0.7';
+                    icon.style.cursor = 'pointer';
+                    icon.setAttribute('role', 'button');
+                    icon.setAttribute('aria-label', 'Change preview size');
+                    holder.appendChild(icon);
+                    inst.sizeIcon = icon;
+                    canvas.style.cursor = 'pointer';
+                    canvas.addEventListener('click', toggleSize);
+                    icon.addEventListener('click', toggleSize);
+                }
+            } else {
+                spares.push(anchor);
+            }
+            previewInstances.push(inst);
+        }
+        if (stickyPreview) {   // the pinned preview stands in for the rest
+            spares.forEach(function(a) { a.hide(); });
+            previewInstances = previewInstances.filter(function(p) { return p.pinned; });
+        }
+        return previewInstances.length > 0;
+    };
+
+    // The preview is a nicety: if it fails, say so on the preview (visible on a phone) and leave
+    // the rest of the page working
+    var drawPreview = function() {
+        try {
+            drawPreviewUnsafe();
+        } catch (err) {
+            console.error("Preview failed to draw:", err);
+            try {
+                previewInstances.forEach(function(inst) {
+                    var c = inst.canvas, ctx = c && c.getContext && c.getContext("2d");
+                    if (!ctx) return;
+                    ctx.save();
+                    ctx.setTransform(1, 0, 0, 1, 0, 0);
+                    var size = Math.max(10, Math.round(c.width / 22));
+                    ctx.font = size + "px sans-serif";
+                    ctx.fillStyle = "rgba(0, 0, 0, 0.75)";
+                    ctx.fillRect(0, c.height - size * 5, c.width, size * 5);
+                    ctx.fillStyle = "#ff6060";
+                    var text = "Preview error: " + (err && (err.message || err)) +
+                               (err && err.stack ? " @ " + String(err.stack).split("\n").slice(0, 2).join(" ") : "");
+                    var words = text.split(" "), line = "", y = c.height - size * 4;
+                    words.forEach(function(word) {
+                        if (ctx.measureText(line + word).width > c.width - 8 && line) { ctx.fillText(line, 4, y); y += size; line = ""; }
+                        line += word + " ";
+                    });
+                    ctx.fillText(line, 4, y);
+                    ctx.restore();
+                });
+            } catch (e) { /* nothing more to do */ }
+        }
+    };
+
+    var drawPreviewUnsafe = function() {
+        if (!ensurePreviewCanvases()) return;
+        var model = getPreviewModel();
+        // 2-3x, so shapes stay crisp when the canvas is scaled up
+        var dpr = (typeof window !== 'undefined' && window.devicePixelRatio) || 2;
+        var scale = Math.max(2, Math.min(3, Math.ceil(dpr)));
+        previewInstances.forEach(function(inst) {
+            inst.canvas.width = model.w * scale;
+            inst.canvas.height = model.h * scale;
+            inst.canvas.style.width = previewCssWidth(inst, model.w) + 'px';
+            if (inst.sizeIcon) inst.sizeIcon.innerHTML = previewSmall ? SIZE_ICON_EXPAND : SIZE_ICON_SHRINK;
+            inst.canvas.style.borderRadius = model.round ? '50%' : '4px';
+            inst.ctx.save();
+            inst.ctx.scale(scale, scale);
+            paintPreview(inst.ctx, model, scale);
+            inst.ctx.restore();
+        });
+    };
+
+    var initPreview = function() {
+        PREVIEW_WATCHED_KEYS.forEach(function(key) {
+            var item = config.getItemByMessageKey(key);
+            if (item) item.on('change', drawPreview);
+        });
+        PREVIEW_TYPED_KEYS.forEach(function(key) {
+            var input = inputOf(config.getItemByMessageKey(key));
+            if (input && input.addEventListener) input.addEventListener('input', drawPreview);
+        });
+        drawPreview();                         // system fonts first,
+        loadPreviewFonts().then(drawPreview);  // then again with the real ones
+    };
+
+    // =================================================================
+    // Tabs (and landscape)
+    // =================================================================
+    // FACE: the tabs and the headings ("heading" items' text) that go in each. Each setting goes
+    // with the heading above it; what comes before a section's first heading goes with that
+    // heading. Tabs hide with their own class, so Clay's hide/show still works inside a tab.
+    // Only the last Save button is kept, at the end of whichever tab is open.
+    var TABS = [
+        { name: "Layout", heads: ["Style", "Positions"] },
+        { name: "Text", heads: ["Time", "Date", "Battery & Logo"] },
+        { name: "Dial", heads: ["Tickmarks", "Hand"] },
+        { name: "Colours", heads: ["Colours", "Custom Colours"] },
+        { name: "Alerts", heads: ["Bluetooth & Quiet Time"] }
+    ];
+    // FACE (optional): move items between tabs or sections before they're tagged
+    var beforeTabs = function(form, tabOfHeading) { };
+    // FACE (optional): controls that sit under the pinned preview, above the tab bar (Phoenix's
+    // Day/Night preview switch). `box` is the pinned preview's box (or the tab bar's own holder
+    // when the preview couldn't be pinned). They stay with the preview in landscape.
+    // Monologue: the 12h / 24h switch
+    var underPreview = function(box) {
+        var row = document.createElement("div");
+        row.style.cssText = "display:flex;margin-top:6px;border-radius:4px;overflow:hidden;flex:none;";
+        clockButtons = [false, true].map(function(is24h) {
+            var b = document.createElement("button");
+            b.type = "button";
+            b.textContent = is24h ? "24h" : "12h";
+            b.setAttribute("aria-label", "Preview a " + b.textContent + " clock");
+            b.style.cssText = "width:auto;min-width:0;height:auto;margin:0;padding:4px 14px;border:0;border-radius:0;" +
+                              "box-shadow:none;font:inherit;font-size:13px;line-height:1.3;text-transform:none;";
+            b.addEventListener("click", function(e) { e.stopPropagation(); showClock(is24h); });
+            row.appendChild(b);
+            return { el: b, is24h: is24h };
+        });
+        box.appendChild(row);
+        showClock(preview24h);
+    };
+    // FACE (optional): runs whenever a tab is shown (at the start too), with the tab's name
+    // (Phoenix: the preview shows night colours on the Night tab)
+    var onTabChange = function(tabName, byUser) { };
+
+    var initTabs = function() {
+        var form = document.getElementById ? document.getElementById("main-form") : null;
+        if (!form || !form.querySelectorAll) return;
+        var tabOfHeading = function(el) {
+            var text = (el.textContent || "").trim().toLowerCase();
+            for (var t = 0; t < TABS.length; t++) {
+                for (var h = 0; h < TABS[t].heads.length; h++) {
+                    if (TABS[t].heads[h].toLowerCase() === text) return t;
+                }
+            }
+            return -1;
+        };
+        beforeTabs(form, tabOfHeading);
+
+        var sections = [].slice.call(form.querySelectorAll(".section"));
+        var tagged = [];   // [{ el, tab }]
+        sections.forEach(function(section) {
+            var comps = [].slice.call(section.children);
+            var tab = -1;
+            comps.some(function(c) {
+                if (c.classList.contains("component-heading")) { tab = tabOfHeading(c); return tab >= 0; }
+                return false;
+            });
+            comps.forEach(function(c) {
+                if (c.classList.contains("component-heading")) {
+                    var t = tabOfHeading(c);
+                    if (t >= 0) tab = t;
+                }
+                if (c.classList.contains("component-submit")) return;
+                tagged.push({ el: c, tab: tab });
+            });
+        });
+        if (!tagged.length) return;
+        var submits = [].slice.call(form.querySelectorAll(".component-submit"));
+        submits.forEach(function(c, k) { if (k < submits.length - 1) c.classList.add(FACE_ID + "-tab-off"); });
+
+        var style = document.createElement("style");
+        style.textContent =
+            "." + FACE_ID + "-tab-off { display: none !important; }" +
+            "." + FACE_ID + "-tabs { display: flex; width: 100%; overflow-x: auto; scrollbar-width: none; margin-top: 8px;" +
+            "  border-top: 1px solid #484848; }" +
+            "." + FACE_ID + "-tabs::-webkit-scrollbar { display: none; }" +
+            "." + FACE_ID + "-tabs button { flex: 1 1 auto; width: auto !important; min-width: 0 !important; height: auto !important;" +
+            "  line-height: 1.2 !important; margin: 0 !important; padding: 11px 6px 8px; background: none !important;" +
+            "  border: 0; border-radius: 0; border-bottom: 3px solid transparent; box-shadow: none; color: #bbb;" +
+            "  font: inherit; font-size: 15px; text-transform: none; white-space: nowrap; }" +
+            "." + FACE_ID + "-tabs button.on { color: #fff; border-bottom-color: #ff4700; }";
+        document.head.appendChild(style);
+
+        // The bar goes in the pinned preview, so it stays on screen; if the preview couldn't be
+        // pinned, it's pinned on its own at the top of the settings
+        var pinned = null;
+        previewInstances.forEach(function(p) { if (p.pinned) pinned = p.canvas; });
+        while (pinned && pinned.parentNode !== form) pinned = pinned.parentNode;
+        var bar = document.createElement("div");
+        bar.className = FACE_ID + "-tabs";
+        bar.setAttribute("role", "tablist");
+        var marker = document.createElement("div");   // where the settings start, to scroll back to
+        if (pinned) {
+            pinned.style.flexDirection = "column";
+            pinned.style.alignItems = "center";
+            pinned.style.paddingBottom = "0";
+            try { underPreview(pinned); } catch (e) { console.log('underPreview: ' + e); }
+            pinned.appendChild(bar);
+            form.insertBefore(marker, pinned);
+        } else {
+            var holder = document.createElement("div");
+            holder.style.position = "-webkit-sticky";
+            holder.style.position = "sticky";
+            holder.style.top = "0";
+            holder.style.zIndex = "50";
+            holder.style.background = "#333333";
+            try { underPreview(holder); } catch (e) { console.log('underPreview: ' + e); }
+            holder.appendChild(bar);
+            form.insertBefore(holder, sections[0]);
+            form.insertBefore(marker, holder);
+        }
+
+        var buttons = TABS.map(function(t, i) {
+            var b = document.createElement("button");
+            b.type = "button";
+            b.textContent = t.name;
+            b.setAttribute("role", "tab");
+            b.addEventListener("click", function() { select(i, true); });
+            bar.appendChild(b);
+            return b;
+        });
+        var select = function(i, byUser) {
+            buttons.forEach(function(b, k) {
+                b.classList.toggle("on", k === i);
+                b.setAttribute("aria-selected", k === i ? "true" : "false");
+            });
+            tagged.forEach(function(t) { t.el.classList.toggle(FACE_ID + "-tab-off", t.tab !== i); });
+            sections.forEach(function(section) {   // (no empty section boxes)
+                var any = tagged.some(function(t) { return t.tab === i && t.el.parentNode === section; });
+                section.classList.toggle(FACE_ID + "-tab-off", !any);
+            });
+            try { window.localStorage.setItem(FACE_ID + "Tab", String(i)); } catch (e) { /* memory only */ }
+            try { onTabChange(TABS[i].name, byUser); } catch (e) { console.log('onTabChange: ' + e); }
+            if (byUser) {   // back to the start of the tab, if scrolled past it
+                var top = marker.getBoundingClientRect().top + (window.pageYOffset || 0);
+                if ((window.pageYOffset || 0) > top) window.scrollTo(0, top);
+            }
+        };
+        // A tab with nothing to show on this watch is left out
+        var offered = TABS.map(function(t, i) {
+            return tagged.some(function(x) {
+                return x.tab === i && !x.el.classList.contains("hide") && !x.el.classList.contains("component-heading");
+            });
+        });
+        buttons.forEach(function(b, i) { if (!offered[i]) b.style.display = "none"; });
+        var first = offered.indexOf(true);
+        if (first < 0) first = 0;
+        try {
+            var saved = parseInt(window.localStorage.getItem(FACE_ID + "Tab"), 10);
+            if (saved >= 0 && saved < TABS.length && offered[saved]) first = saved;
+        } catch (e) { /* first tab */ }
+        select(first, false);
+
+        // Landscape on a phone (wider than tall, and short): the page has hardly any height, so the
+        // pinned preview moves to a column of its own on the left, and the tabs are pinned at the
+        // top of the settings beside it. Back as it was when the phone turns upright.
+        if (!pinned) return;
+        var side = null;
+        var landscape = false;
+        var toLandscape = function() {
+            var body = document.body;
+            var box = pinned.firstChild;   // the canvas's box: the preview and its size icon
+            var width = Math.min(Math.round(window.innerWidth * 0.4), (box ? box.offsetWidth : 140) + 56);
+            pinned.dataset.portraitStyle = pinned.getAttribute("style") || "";
+            pinned.style.position = "fixed";
+            pinned.style.left = "0";
+            pinned.style.top = "0";
+            pinned.style.bottom = "0";
+            pinned.style.width = width + "px";
+            pinned.style.margin = "0";
+            pinned.style.padding = "8px 0";
+            pinned.style.justifyContent = "center";
+            pinned.style.boxShadow = "2px 0 6px rgba(0, 0, 0, 0.5)";
+            pinned.style.overflowY = "auto";
+            pinned.style.overflowX = "hidden";   // (the size icon sits just outside the canvas)
+            body.dataset.portraitPadding = body.style.paddingLeft || "";
+            var bodyLeft = parseFloat(window.getComputedStyle(body).paddingLeft) || 0;
+            body.style.paddingLeft = (width + bodyLeft) + "px";
+            if (!side) {
+                side = document.createElement("div");
+                side.style.position = "-webkit-sticky";
+                side.style.position = "sticky";
+                side.style.top = "0";
+                side.style.zIndex = "50";
+                side.style.background = window.getComputedStyle(body).backgroundColor || "#333333";
+                side.style.boxShadow = "0 2px 6px rgba(0, 0, 0, 0.5)";
+            }
+            side.style.marginLeft = "-" + bodyLeft + "px";
+            side.style.marginRight = "-" + (parseFloat(window.getComputedStyle(body).paddingRight) || 0) + "px";
+            form.insertBefore(side, pinned);
+            side.appendChild(bar);
+            bar.style.marginTop = "0";
+            bar.style.borderTop = "0";
+        };
+        var toPortrait = function() {
+            pinned.setAttribute("style", pinned.dataset.portraitStyle || "");
+            document.body.style.paddingLeft = document.body.dataset.portraitPadding || "";
+            pinned.appendChild(bar);
+            bar.style.marginTop = "";
+            bar.style.borderTop = "";
+            if (side && side.parentNode) side.parentNode.removeChild(side);
+        };
+        var layout = function(force) {
+            var want = window.innerWidth > window.innerHeight && window.innerHeight <= 500;
+            if (landscape && (!want || force)) { toPortrait(); landscape = false; }   // (force: re-measure)
+            if (want && !landscape) { toLandscape(); landscape = true; }
+        };
+        layout();
+        window.addEventListener("resize", function() { layout(); });
+        pinned.addEventListener("click", function() { setTimeout(function() { layout(true); }, 50); });   // (size change)
+        window.addEventListener("orientationchange", function() { setTimeout(layout, 200); });
+    };
+
+    // =================================================================
+    // Guard against restored form values
+    // =================================================================
+    // Some web views (the Pebble Android app's especially) "restore" a page's controls from an
+    // earlier visit when settings open again, matching them by position, not by setting: sliders
+    // and menus can show stale or other settings' values, and Save then sends them. So every
+    // control is autocomplete="off", and until the user first touches, clicks, types or moves
+    // focus, any setting that changes without this page's own code setting it is put back.
+    // Call acceptPageChanges(['Key']) when the page itself fills a setting in before then.
+    var acceptPageChanges = function() {};
+    var readItem = function(item) { try { return item.get(); } catch (e) { return undefined; } };
+    var guardAgainstFormRestore = function() {
+        var controls = document.querySelectorAll('form, input, select, textarea');
+        for (var c = 0; c < controls.length; c++) controls[c].setAttribute('autocomplete', 'off');
+        if (typeof config.getAllItems !== 'function') return;
+        var items = config.getAllItems().filter(function(item) {
+            return item.messageKey && typeof item.get === 'function' && typeof item.set === 'function';
+        });
+        var saved = {};
+        items.forEach(function(item) { saved[item.messageKey] = readItem(item); });
+        acceptPageChanges = function(keys) {
+            keys.forEach(function(key) {
+                var item = config.getItemByMessageKey(key);
+                if (item && key in saved) saved[key] = readItem(item);
+            });
+        };
+        var active = true;
+        var putBack = function(when) {
+            if (!active) return;
+            items.forEach(function(item) {
+                var want = saved[item.messageKey], have = readItem(item);
+                if (String(have) !== String(want)) {
+                    console.log('Settings page: ' + item.messageKey + ' put back to ' + want + ' (changed to ' + have + ' by itself, ' + when + ')');
+                    item.set(want);
+                }
+            });
+            // custom pickers standing in for hidden settings: show those settings again
+            var inputs = document.querySelectorAll('input');
+            for (var i = 0; i < inputs.length; i++) {
+                if (inputs[i].facePicker && inputs[i].facePicker.sync) inputs[i].facePicker.sync();
+            }
+        };
+        var stop = function() {
+            if (!active) return;
+            active = false;
+            acceptPageChanges = function() {};
+            ['touchstart', 'mousedown', 'keydown', 'focusin'].forEach(function(type) {
+                document.removeEventListener(type, stop, true);
+            });
+        };
+        ['touchstart', 'mousedown', 'keydown', 'focusin'].forEach(function(type) {
+            document.addEventListener(type, stop, true);
+        });
+        window.addEventListener('pageshow', function() { putBack('page shown'); });
+        window.addEventListener('load', function() { putBack('page loaded'); });
+        [100, 500, 1500, 3000].forEach(function(ms) { setTimeout(function() { putBack('after ' + ms + 'ms'); }, ms); });
+        setTimeout(stop, 3100);
+    };
+
+    // =================================================================
+    // Android sliders
+    // =================================================================
+    // On Android, Chrome's slider jumps to wherever a finger lands on its track before it can tell
+    // a scroll from a tap, so starting a scroll on a slider moved it. iPhones only drag from the
+    // thumb. So on Android: the slider takes no touches itself, and its box handles them:
+    //  - a touch on the thumb drags it once it moves sideways (up or down scrolls the page)
+    //  - a tap on the track moves the slider there when the finger lifts
+    //  - anything else (a scroll starting on the track) only scrolls
+    var SLIDER_SLOP = 8;   // px a finger may move and still be a tap
+    var sliderLikeIOS = function() {
+        if (!/Android/i.test(navigator.userAgent || '')) return;
+        if (typeof config.getAllItems !== 'function') return;
+        var style = document.createElement('style');
+        style.textContent = '.component-slider input[type=range] { pointer-events: none; }' +
+                            '.component-slider .input { touch-action: pan-y; }';
+        document.head.appendChild(style);
+        config.getAllItems().forEach(function(item) {
+            if (!item || !item.config || item.config.type !== 'slider') return;
+            var range = inputOf(item);
+            var box = range && range.parentNode;
+            if (!box || !box.addEventListener) return;
+            var min = parseFloat(range.min) || 0, max = parseFloat(range.max), step = parseFloat(range.step) || 1;
+            if (!(max > min)) return;
+            var geometry = function() {   // (the thumb is as wide as the slider is tall)
+                var r = range.getBoundingClientRect();
+                return { left: r.left + r.height / 2, span: Math.max(1, r.width - r.height), half: r.height / 2 };
+            };
+            var valueAt = function(x) {
+                var g = geometry();
+                var f = Math.max(0, Math.min(1, (x - g.left) / g.span));
+                var v = min + Math.round(f * (max - min) / step) * step;
+                return Math.max(min, Math.min(max, parseFloat(v.toFixed(6))));
+            };
+            var setTo = function(v) { if (item.get() !== v) item.set(v); };
+            var touch = null;
+            box.addEventListener('touchstart', function(e) {
+                var t = e.touches && e.touches.length === 1 ? e.touches[0] : null;
+                if (!t) { touch = null; return; }
+                var g = geometry();
+                var thumb = g.left + g.span * (item.get() - min) / (max - min);
+                touch = { x: t.clientX, y: t.clientY, offset: t.clientX - thumb,
+                          onThumb: Math.abs(t.clientX - thumb) <= g.half + SLIDER_SLOP, mode: null };
+            }, { passive: true });
+            box.addEventListener('touchmove', function(e) {
+                var t = e.touches && e.touches[0];
+                if (!touch || !t || touch.mode === 'scroll') return;
+                var dx = Math.abs(t.clientX - touch.x), dy = Math.abs(t.clientY - touch.y);
+                if (!touch.mode) {
+                    if (dx <= SLIDER_SLOP && dy <= SLIDER_SLOP) return;
+                    touch.mode = (touch.onThumb && dx >= dy) ? 'drag' : 'scroll';
+                }
+                if (touch.mode === 'drag') {
+                    if (e.cancelable) e.preventDefault();
+                    setTo(valueAt(t.clientX - touch.offset));
+                }
+            }, { passive: false });
+            box.addEventListener('touchend', function(e) {
+                if (touch && !touch.mode) {
+                    setTo(valueAt(touch.onThumb ? touch.x - touch.offset : touch.x));
+                    if (e.cancelable) e.preventDefault();
+                }
+                touch = null;
+            });
+            box.addEventListener('touchcancel', function() { touch = null; });
+            // (the slider sits in a <label>: a click would focus the number box and open the keyboard)
+            box.addEventListener('click', function(e) { e.preventDefault(); });
+        });
+    };
+
+    // =================================================================
+    // FACE: the face's own show/hide rules go here, each run once at build and on 'change'.
+    // =================================================================
+    var initFaceRules = function() {
+        // [ the settings it depends on, the rule ]
+        var rules = [
+            // the reconnect buzz follows the disconnect one, so there's nothing to choose with "Never"
+            [["VibeMode"], function() { setVisible(config.getItemByMessageKey("ReconnectBuzz"), getVal("VibeMode", "0") !== "2"); }],
+            // a leading zero setting shows on its own clock (not when the page opens)
+            [["AddZero12h"], function() { if (clockButtons) showClock(false); }],
+            [["RemoveZero24h"], function() { if (clockButtons) showClock(true); }],
+            [["showMinorTick"], function() { setVisible(config.getItemByMessageKey("MinorTickCount"), getBoolVal("showMinorTick", true)); }]
+        ];
+        // an empty position has no size, and only a date has a date format
+        ["Top", "Right", "Bottom", "Left"].forEach(function(name) {
+            rules.push([["Pos" + name], function() {
+                setVisible(config.getItemByMessageKey("Size" + name), getVal("Pos" + name, "em") !== "em");
+                setVisible(config.getItemByMessageKey("Date" + name), getVal("Pos" + name, "em") === "dt");
+            }]);
+        });
+        rules.forEach(function(rule) {
+            rule[0].forEach(function(key) {
+                var item = config.getItemByMessageKey(key);
+                if (item) item.on('change', rule[1]);
+            });
+            rule[1]();
+        });
+    };
+
+    config.on(config.EVENTS.AFTER_BUILD, function() {
+        try { sliderLikeIOS(); } catch (e) { console.log('sliders: ' + e); }
+        initFaceRules();
+        THEME_SELECT_KEYS.forEach(function(key) {
+            var item = config.getItemByMessageKey(key);
+            if (item) item.on('change', updateCustomColourVisibility);
+        });
+        updateCustomColourVisibility();
+        initPresetLoaders();
+        initPreview();
+        try { initTabs(); } catch (e) { console.error("Couldn't add the tabs:", e); }   // after the preview: the bar goes in it
+        guardAgainstFormRestore();   // last: what the page shows now is what it keeps
+    });
+};
