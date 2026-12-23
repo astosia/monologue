@@ -2,6 +2,10 @@
 #include "Monologue.h"
 #include "utils/weekday.h"
 #include "utils/MathUtils.h"
+<<<<<<< HEAD
+=======
+#include "utils/messages.h"
+>>>>>>> bb627a6 (tidy up before updates)
 #include <pebble-fctx/fctx.h>
 #include <pebble-fctx/fpath.h>
 #include <pebble-fctx/ffont.h>
@@ -29,7 +33,13 @@ static GFont
     #endif
     FontBTQTIcons;
 
+<<<<<<< HEAD
 FFont* Date_Font;
+=======
+#ifdef PBL_COLOR
+FFont* Date_Font;   // fctx text is only drawn on colour watches
+#endif
+>>>>>>> bb627a6 (tidy up before updates)
 // Time and date variables
 static struct tm *prv_tick_time;
 static int current_date;
@@ -547,6 +557,14 @@ static void bluetooth_vibe_icon (bool connected) {
 static void prv_load_settings(void) {
   prv_default_settings();
   persist_read_data(SETTINGS_KEY, &settings, sizeof(settings));
+<<<<<<< HEAD
+=======
+  // 2.1.0's settings page had no default here and saved a blank, which lost the AM/PM marker
+  // ("Empty" is "em", so a blank was never chosen)
+  if (settings.PosRight[0] == '\0') {
+    snprintf(settings.PosRight, sizeof(settings.PosRight), "%s", "ap");
+  }
+>>>>>>> bb627a6 (tidy up before updates)
 }
 
 // AppMessage inbox handler
@@ -668,7 +686,11 @@ static void prv_inbox_received_handler(DictionaryIterator *iter, void *context) 
     layer_mark_dirty(s_date_battery_logo_layer);
   }
 
+<<<<<<< HEAD
   if(posright_t){
+=======
+  if(posright_t && posright_t->value->cstring[0] != '\0'){   // (a blank was never chosen: see prv_load_settings)
+>>>>>>> bb627a6 (tidy up before updates)
     snprintf(settings.PosRight, sizeof(settings.PosRight), "%s", posright_t -> value -> cstring);
     layer_mark_dirty(s_date_battery_logo_layer);
   }
@@ -717,11 +739,19 @@ static void prv_inbox_received_handler(DictionaryIterator *iter, void *context) 
     if (settings.EnableLogo && logotext_t && strlen(logotext_t->value->cstring) > 0) {
       // If the custom text field is not blank, use the user's text
       snprintf(settings.LogoText, sizeof(settings.LogoText), "%s", logotext_t->value->cstring);
+<<<<<<< HEAD
     } else if (settings.EnableLogo && strlen(logotext_t->value->cstring) == 0) {
       // If the custom text field is blank but the logo is enabled, use the default text
       snprintf(settings.LogoText, sizeof(settings.LogoText), "%s", "monologue");
     }
     else {
+=======
+    } else if (settings.EnableLogo && logotext_t) {
+      // If the custom text field is blank but the logo is enabled, use the default text
+      snprintf(settings.LogoText, sizeof(settings.LogoText), "%s", "monologue");
+    }
+    else if (!settings.EnableLogo) {
+>>>>>>> bb627a6 (tidy up before updates)
       snprintf(settings.LogoText, sizeof(settings.LogoText), "%s", "");
     }
 
@@ -1031,9 +1061,12 @@ static void prv_inbox_received_handler(DictionaryIterator *iter, void *context) 
 }
 
 static void tick_handler(struct tm *tick_time, TimeUnits units_changed) {
+<<<<<<< HEAD
   
   APP_LOG(APP_LOG_LEVEL_DEBUG, "tick_handler fired: %02d:%02d", tick_time->tm_hour, tick_time->tm_min);
 
+=======
+>>>>>>> bb627a6 (tidy up before updates)
   time_t temp = time(NULL);
   prv_tick_time = localtime(&temp);
 
@@ -1048,6 +1081,12 @@ static void tick_handler(struct tm *tick_time, TimeUnits units_changed) {
       current_date = tick_time->tm_mday;
       s_weekday = tick_time->tm_wday;
     }
+<<<<<<< HEAD
+=======
+    // Nothing tells the face when Quiet Time starts or ends, so check each minute. (Not from the
+    // icon's own drawing: a hidden layer isn't drawn, so the icon would never come back.)
+    quiet_time_icon();
+>>>>>>> bb627a6 (tidy up before updates)
   }
 
 
@@ -1297,6 +1336,7 @@ static void update_logo_date_battery_fctx_layer (Layer *layer, GContext *ctx) {
     }
   }
 
+<<<<<<< HEAD
   //draw weekday and date text
   if (settings.EnableDate ) {
     minutes = prv_tick_time->tm_min;
@@ -1321,6 +1361,9 @@ static void update_logo_date_battery_fctx_layer (Layer *layer, GContext *ctx) {
 
     
     ////////Draw hour digits in one of 4 positions
+=======
+    ////////Draw hour digits in one of 4 positions (whether or not the date is shown)
+>>>>>>> bb627a6 (tidy up before updates)
 
     if(strcmp(settings.PosBottom, "hr") == 0){
 
@@ -1439,6 +1482,31 @@ static void update_logo_date_battery_fctx_layer (Layer *layer, GContext *ctx) {
             }
     }
 
+<<<<<<< HEAD
+=======
+  //draw weekday and date text
+  if (settings.EnableDate ) {
+    minutes = prv_tick_time->tm_min;
+    hours = prv_tick_time->tm_hour % 12;
+    ///use below for testing and for screenshots
+       // minutes = 30;
+       // hours = 9;
+
+    int xPosition;
+    int yPosition;
+    int xOffset = config.xOffset;
+    int yOffset = config.yOffset;
+    int xWeekdayOffset = config.xWeekdayOffset;
+    int yWeekdayDateOffset = config.yWeekdayDateOffset;
+    int xDateOffset = config.xDateOffset;
+    int xyMaskOffset = config.xyMaskOffset;
+    int ShadowAndMaskWidth = config.ShadowAndMaskWidth;
+    int ShadowAndMaskHeight = config.ShadowAndMaskHeight;
+    int WeekdayWidth = config.WeekdayWidth;
+    int DateWidth = config.DateWidth;
+    int WeekdayDateHeight = config.WeekdayDateHeight;
+
+>>>>>>> bb627a6 (tidy up before updates)
 ///////Draw date in one of 4 positions
 
 
@@ -2660,8 +2728,11 @@ static void layer_update_proc_qt(Layer * layer, GContext * ctx){
   GRect QTIconRect =
     GRect(xPosition + config.xOffset + config.QTIconXOffset2, yPosition + config.yOffset + QTIconYOffset + config.QTIconYOffset2, textboxwidth, 20);
 
+<<<<<<< HEAD
  quiet_time_icon(); //checks whether quiet time is active
 
+=======
+>>>>>>> bb627a6 (tidy up before updates)
  #ifdef PBL_COLOR
   graphics_context_set_text_color(ctx, settings.BTQTColor);
   #else
@@ -2768,7 +2839,13 @@ static void prv_window_load(Window *window) {
   bounds = layer_get_bounds(window_layer);
 
   // Load fctx ffonts
+<<<<<<< HEAD
     Date_Font =  ffont_create_from_resource(RESOURCE_ID_FONT_DATE_FCTX);
+=======
+    #ifdef PBL_COLOR
+    Date_Font =  ffont_create_from_resource(RESOURCE_ID_FONT_DATE_FCTX);
+    #endif
+>>>>>>> bb627a6 (tidy up before updates)
     FontBTQTIcons = fonts_load_custom_font(resource_get_handle(RESOURCE_ID_FONT_DRIPICONS_16));
     //non-fctx custom fonts for B&W screens
     #ifdef PBL_BW 
@@ -2791,7 +2868,11 @@ static void prv_window_load(Window *window) {
      quiet_time_icon();
   s_canvas_bt_icon = layer_create(bounds);
     bool is_connected = connection_service_peek_pebble_app_connection();
+<<<<<<< HEAD
     layer_set_hidden(s_canvas_bt_icon, is_connected);
+=======
+    layer_set_hidden(s_canvas_bt_icon, is_connected);  // icon only: buzz when the phone goes, not on opening the face
+>>>>>>> bb627a6 (tidy up before updates)
   s_canvas_battery = layer_create(bounds);
   s_canvas_layer = layer_create(bounds);
   s_date_battery_logo_layer = layer_create(bounds);
@@ -2804,8 +2885,11 @@ static void prv_window_load(Window *window) {
   layer_add_child(window_layer, s_canvas_battery); //battery line
   layer_add_child(window_layer, s_canvas_layer);  //hour and minute hands
  
+<<<<<<< HEAD
   bluetooth_vibe_icon(connection_service_peek_pebble_app_connection());
 
+=======
+>>>>>>> bb627a6 (tidy up before updates)
   layer_set_update_proc(s_bg_layer, bg_update_proc);
   layer_set_update_proc(s_canvas_bt_icon, layer_update_proc_bt);
   layer_set_update_proc(s_canvas_qt_icon, layer_update_proc_qt);
@@ -2827,7 +2911,13 @@ static void prv_window_unload(Window *window) {
   layer_destroy(s_canvas_bt_icon);
   layer_destroy(s_canvas_qt_icon);
   layer_destroy(s_date_battery_logo_layer);
+<<<<<<< HEAD
   ffont_destroy(Date_Font);
+=======
+  #ifdef PBL_COLOR
+  ffont_destroy(Date_Font);
+  #endif
+>>>>>>> bb627a6 (tidy up before updates)
   #ifdef PBL_BW
   fonts_unload_custom_font(FontDate);
   fonts_unload_custom_font(FontBattery);
@@ -2841,8 +2931,15 @@ static void prv_init(void) {
   prv_load_settings();
 
   // Open AppMessage and set the message handler
+<<<<<<< HEAD
   app_message_open(512, 512);
   app_message_register_inbox_received(prv_inbox_received_handler);
+=======
+  app_message_register_inbox_received(prv_inbox_received_handler);
+  // Inbox: the biggest settings message is ~360 bytes (colour watches, 17-letter logo).
+  // Outbox: the watch never sends anything, so as small as it goes.
+  messages_open(512, MESSAGES_OUTBOX_INT32S(1));
+>>>>>>> bb627a6 (tidy up before updates)
 
   s_window = window_create();
   window_set_window_handlers(s_window, (WindowHandlers) {

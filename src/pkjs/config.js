@@ -94,6 +94,7 @@ module.exports = [
         "label": "Vibrate on Bluetooth disconnect during Quiet Time",
         "description": "If set to off, will still vibrate on disconnect, but not during quiet time",
         "defaultValue": false
+<<<<<<< HEAD
       },
       {
         "type": "toggle",
@@ -101,6 +102,8 @@ module.exports = [
         "label": "Vibrate on Bluetooth disconnect during Quiet Time",
         "description": "If set to off, will still vibrate on disconnect, but not during quiet time",
         "defaultValue": false
+=======
+>>>>>>> bb627a6 (tidy up before updates)
       }
     ]
   },
@@ -145,6 +148,10 @@ module.exports = [
         "messageKey": "PosRight",
         "label": "Right Position",
         "capabilities": ["NOT_PLATFORM_GABBRO", "NOT_PLATFORM_EMERY"],
+<<<<<<< HEAD
+=======
+        "defaultValue": "ap",
+>>>>>>> bb627a6 (tidy up before updates)
             "options": [
           {
             "label": "Empty",
@@ -260,7 +267,11 @@ module.exports = [
         "messageKey": "PosRight",
         "label": "Right Position",
         "capabilities": ["NOT_PLATFORM_APLITE", "NOT_PLATFORM_BASALT", "NOT_PLATFORM_CHALK", "NOT_PLATFORM_DIORITE", "NOT_PLATFORM_FLINT"],
+<<<<<<< HEAD
         "defaultValue": "em",
+=======
+        "defaultValue": "ap",
+>>>>>>> bb627a6 (tidy up before updates)
             "options": [
           {
             "label": "Empty",
@@ -408,37 +419,61 @@ module.exports = [
         "type": "color",
         "label": "Minute Hand Shadow Colour",
         "messageKey": "MinuteHandShadowColor",
+<<<<<<< HEAD
         "defaultValue": "AAAAAA"
+=======
+        "defaultValue": "AAAAFF"
+>>>>>>> bb627a6 (tidy up before updates)
       },
       {
         "type": "color",
         "label": "Major Tickmark Colour",
         "messageKey": "MajorTickColor",
+<<<<<<< HEAD
         "defaultValue": "000000"
+=======
+        "defaultValue": "0055AA"
+>>>>>>> bb627a6 (tidy up before updates)
       },
       {
         "type": "color",
         "label": "Minor Tickmark Colour",
         "messageKey": "MinorTickColor",
+<<<<<<< HEAD
         "defaultValue": "000000"
+=======
+        "defaultValue": "AAAAFF"
+>>>>>>> bb627a6 (tidy up before updates)
       },
       {
         "type": "color",
         "label": "Hours Digits Colour",
         "messageKey": "HourDigitsColor",
+<<<<<<< HEAD
         "defaultValue": "FFFFFF"
+=======
+        "defaultValue": "0055AA"
+>>>>>>> bb627a6 (tidy up before updates)
       },
       {
         "type": "color",
         "label": "Minute Hand Colour",
         "messageKey": "MinutesHandColor",
+<<<<<<< HEAD
         "defaultValue": "FFFFFF"
+=======
+        "defaultValue": "0055AA"
+>>>>>>> bb627a6 (tidy up before updates)
       },
       {
         "type": "color",
         "label": "Date, Battery & Logo Text Colour",
         "messageKey": "DateColor",
+<<<<<<< HEAD
         "defaultValue": "000000"
+=======
+        "defaultValue": "555555"
+>>>>>>> bb627a6 (tidy up before updates)
       },
       {
         "type": "color",
@@ -450,7 +485,11 @@ module.exports = [
         "type": "color",
         "label": "Quiet Time and Bluetooth Icon Colour",
         "messageKey": "BTQTColor",
+<<<<<<< HEAD
         "defaultValue": "000000"
+=======
+        "defaultValue": "555555"
+>>>>>>> bb627a6 (tidy up before updates)
       }
     ]
   },
@@ -572,7 +611,11 @@ module.exports = [
       },
       {
         "type": "slider",
+<<<<<<< HEAD
         "capabilities": ["NOT_PLATFORM_APLITE", "NOT_PLATFORM_BASALT", "NOT_PLATFORM_CHALK", "NOT_PLATFORM_DIORITE", "NOT_PLATFORM_FLINT"],
+=======
+        "capabilities": ["PLATFORM_EMERY"],
+>>>>>>> bb627a6 (tidy up before updates)
         "label": "Hand Centre Radius",
         "messageKey": "CentreSize",
         "defaultValue": 9,
@@ -583,6 +626,20 @@ module.exports = [
       },
       {
         "type": "slider",
+<<<<<<< HEAD
+=======
+        "capabilities": ["PLATFORM_GABBRO"],
+        "label": "Hand Centre Radius",
+        "messageKey": "CentreSize",
+        "defaultValue": 11,
+        "description": "Default = 11",
+        "min": 1,
+        "max": 15,
+        "step": 1
+      },
+      {
+        "type": "slider",
+>>>>>>> bb627a6 (tidy up before updates)
         "capabilities": ["NOT_PLATFORM_GABBRO", "NOT_PLATFORM_EMERY"],
         "label": "Hand Centre Inner Radius",
         "messageKey": "InnerCentreSize",
@@ -594,7 +651,11 @@ module.exports = [
       },
       {
         "type": "slider",
+<<<<<<< HEAD
         "capabilities": ["NOT_PLATFORM_APLITE", "NOT_PLATFORM_BASALT", "NOT_PLATFORM_CHALK", "NOT_PLATFORM_DIORITE", "NOT_PLATFORM_FLINT"],
+=======
+        "capabilities": ["PLATFORM_EMERY"],
+>>>>>>> bb627a6 (tidy up before updates)
         "label": "Hand Centre Inner Radius",
         "messageKey": "InnerCentreSize",
         "defaultValue": 2,
@@ -605,6 +666,20 @@ module.exports = [
       },
       {
         "type": "slider",
+<<<<<<< HEAD
+=======
+        "capabilities": ["PLATFORM_GABBRO"],
+        "label": "Hand Centre Inner Radius",
+        "messageKey": "InnerCentreSize",
+        "defaultValue": 3,
+        "description": "Default = 3",
+        "min": 0,
+        "max": 9,
+        "step": 1
+      },
+      {
+        "type": "slider",
+>>>>>>> bb627a6 (tidy up before updates)
         "label": "Hand End Radius",
         "messageKey": "BackSize",
         "defaultValue": 4,
@@ -617,7 +692,11 @@ module.exports = [
         "type": "slider",
         "label": "Hand End Length",
         "messageKey": "BackLen",
+<<<<<<< HEAD
         "capabilities": ["NOT_PLATFORM_APLITE", "NOT_PLATFORM_BASALT", "NOT_PLATFORM_CHALK", "NOT_PLATFORM_DIORITE", "NOT_PLATFORM_FLINT"],
+=======
+        "capabilities": ["PLATFORM_EMERY"],
+>>>>>>> bb627a6 (tidy up before updates)
         "defaultValue": 28,
         "description": "Default = 28",
         "min": 0,
@@ -628,6 +707,20 @@ module.exports = [
         "type": "slider",
         "label": "Hand End Length",
         "messageKey": "BackLen",
+<<<<<<< HEAD
+=======
+        "capabilities": ["PLATFORM_GABBRO"],
+        "defaultValue": 32,
+        "description": "Default = 32",
+        "min": 0,
+        "max": 40,
+        "step": 2
+      },
+      {
+        "type": "slider",
+        "label": "Hand End Length",
+        "messageKey": "BackLen",
+>>>>>>> bb627a6 (tidy up before updates)
         "capabilities": ["NOT_PLATFORM_GABBRO", "NOT_PLATFORM_EMERY"],
         "defaultValue": 22,
         "description": "Default = 22",

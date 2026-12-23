@@ -1,7 +1,11 @@
 {
   "name": "monologue",
   "author": "astosia",
+<<<<<<< HEAD
   "version": "2.1.0",
+=======
+  "version": "2.1.1",
+>>>>>>> bb627a6 (tidy up before updates)
   "keywords": [
     "pebble",
     "watchface",
@@ -9,7 +13,13 @@
     "color",
     "colorful",
     "shadow",
+<<<<<<< HEAD
     "analog"
+=======
+    "analog",
+    "59daebe7-5e44-4e1c-a637-30c270509e0dprod",
+    "e195ea5f-72eb-4552-a2da-74365e9e6cfetest"
+>>>>>>> bb627a6 (tidy up before updates)
   ],
   "private": true,
   "dependencies": {
@@ -158,10 +168,23 @@
         {
           "file": "data/Conthrax-SemiBold2.ffont",
           "name": "FONT_DATE_FCTX",
+<<<<<<< HEAD
           "targetPlatforms": null,
+=======
+          "targetPlatforms": [
+            "basalt",
+            "chalk",
+            "emery",
+            "gabbro"
+          ],
+>>>>>>> bb627a6 (tidy up before updates)
           "type": "raw"
         }
       ]
     }
   }
+<<<<<<< HEAD
 }
+=======
+}
+>>>>>>> bb627a6 (tidy up before updates)

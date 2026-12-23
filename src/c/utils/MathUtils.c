@@ -32,10 +32,18 @@ GPoint add_points(GPoint a, GPoint b) {
   return GPoint(a.x + b.x, a.y + b.y);
 }
 
+<<<<<<< HEAD
 // Converts an angle and a distance to a cartesian point.
 GPoint polar_to_point(int angle, int distance) {
   int x = distance * ((double)cos_lookup(DEG_TO_TRIGANGLE(angle)) / ((double)TRIG_MAX_ANGLE));
   int y = distance * ((double)sin_lookup(DEG_TO_TRIGANGLE(angle)) / ((double)TRIG_MAX_ANGLE));
+=======
+// Converts an angle and a distance to a cartesian point. (Whole numbers: the watch has no
+// hardware for doubles. Same result as before.)
+GPoint polar_to_point(int angle, int distance) {
+  int x = distance * cos_lookup(DEG_TO_TRIGANGLE(angle)) / TRIG_MAX_ANGLE;
+  int y = distance * sin_lookup(DEG_TO_TRIGANGLE(angle)) / TRIG_MAX_ANGLE;
+>>>>>>> bb627a6 (tidy up before updates)
   return GPoint(x, y);
 }
 
