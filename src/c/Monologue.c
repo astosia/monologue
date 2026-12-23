@@ -1,7 +1,11 @@
 #include <pebble.h>
 #include "Monologue.h"
+#ifndef PBL_PLATFORM_APLITE
+#include "tall_icons.h"
+#endif
 #include "layout.h"
 #include "accents.h"
+#include "Weather.h"
 #include "backgrounds.h"
 #include "utils/weekday.h"
 #include "utils/month.h"
@@ -16,7 +20,7 @@
 #define HAS_BITMAP_TEXT
 #endif
 #ifndef PBL_PLATFORM_APLITE
-#define HAS_LINES   // steps, the second time zone and the Pebble app's complications
+#define HAS_LINES   // weather, steps, the second time zone and the Pebble app's complications
 #define HAS_FCTX
 #if defined(PBL_PLATFORM_EMERY) || defined(PBL_PLATFORM_GABBRO)
 #define HAS_SECOND_LINES   // under what the top and bottom positions show
@@ -26,6 +30,7 @@
 #include "fctx/fctx_text.h"
 #endif
 
+#define TEXT_MAX 40                  // bytes: the longest text a position shows
 #define HAND_SHADOW 2                // px down and right
 #define TICK_LENGTH 16               // the major ticks'; the minor ones are half that
 #define RECT_TICK_OVERRUN 10         // rectangular dial: ticks run this far off the screen's edge
@@ -57,6 +62,9 @@ static GFont s_icon_font;
 #ifdef HAS_BITMAP_TEXT
 static GFont s_bitmap_font[ROLE_COUNT];
 static int s_bitmap_font_loaded;   // FONT_..., 0 = none
+#ifdef HAS_LINES
+static GFont s_weather_font;       // the icons, while a position shows some
+#endif
 #endif
 #ifdef HAS_FCTX
 static FFont *s_ffont;
@@ -115,6 +123,7 @@ static void prv_default_settings(void) {
   strcpy(settings.VibeMode, "0");
   strcpy(settings.DateLanguage, "auto");   // (DateFormat: all DATE_WEEKDAY_DAY, 0)
   settings.ReconnectBuzz = true;
+  settings.WeatherMinutes = 30;
   settings.ShowBTQTIcons = true;
 }
 
@@ -129,15 +138,31 @@ static void prv_update_old_position(char shows[4]) {
   }
 }
 
+// What a version before 3.0.0 saved. 2.3.0's come first: a watch that had 2.1 before it still has that one's
+// settings too, which are out of date.
+static bool prv_read_old_settings(void) {
+  if (persist_exists(V23_SETTINGS_KEY)) {
+    uint8_t saved[V23_SETTINGS_SIZE];
+    if (persist_get_size(V23_SETTINGS_KEY) != V23_SETTINGS_SIZE) { return false; }
+    persist_read_data(V23_SETTINGS_KEY, saved, V23_SETTINGS_SIZE);
+    memcpy(&settings, saved, V23_TICKS_AT);
+    memcpy((uint8_t *)&settings + V23_TICKS_AT, saved + V23_TICKS_AT + 4, V23_SETTINGS_SIZE - V23_TICKS_AT - 4);
+    const char first = saved[V23_TICKS_AT];
+    settings.MinorTickCount = first == '4' ? 48 : first == '2' ? 24 : 60;
+    return true;
+  }
+  if (persist_get_size(OLD_SETTINGS_KEY) != OLD_SETTINGS_SIZE) { return false; }
+  persist_read_data(OLD_SETTINGS_KEY, &settings, OLD_SETTINGS_SIZE);   // (the same fields in the same places)
+  return true;
+}
+
 static void prv_load_settings(void) {
   prv_default_settings();
   if (persist_exists(SETTINGS_KEY)) {
     // (fields added since they were saved keep their defaults)
     persist_read_data(SETTINGS_KEY, &settings, sizeof(settings));
     s_have_settings = true;
-  } else if (persist_get_size(OLD_SETTINGS_KEY) == OLD_SETTINGS_SIZE) {
-    // Saved by 2.1 or older: the same fields in the same places
-    persist_read_data(OLD_SETTINGS_KEY, &settings, OLD_SETTINGS_SIZE);
+  } else if (prv_read_old_settings()) {
     strcpy(settings.VibeMode, settings.VibeOn ? "1" : "0");
     prv_update_old_position(settings.PosTop);
     prv_update_old_position(settings.PosRight);
@@ -145,8 +170,8 @@ static void prv_load_settings(void) {
     prv_update_old_position(settings.PosLeft);
     s_have_settings = true;
   }
-  // Otherwise it's new, or updated from 2.2 or 2.3, whose saved settings are laid out differently:
-  // defaults for now, and the phone sends its own copy when it starts (OnlyIfNew, below).
+  // Otherwise it's new, or has settings laid out some other way: defaults for now, and the phone sends its
+  // own copy when it starts (OnlyIfNew, below).
   // 2.1.0's settings page had no default here and saved a blank, which lost the AM/PM marker
   // ("Empty" is "em", so a blank was never chosen)
   if (settings.PosRight[0] == '\0') { strcpy(settings.PosRight, "ap"); }
@@ -163,8 +188,13 @@ static const char *prv_slot_shows(int slot) {
 }
 
 #ifdef HAS_LINES
-// Steps, the second time zone and the Pebble app's complications: a line of text each, placed and
-// sized in the same way (prv_place_line)
+// Weather, steps, the second time zone and the Pebble app's complications: a line of text each, placed
+// and sized in the same way (prv_place_line)
+static bool prv_is(const char *shows, const char *code) { return strcmp(shows, code) == 0; }
+static bool prv_needs_weather(const char *shows) {
+  return prv_is(shows, "we") || prv_is(shows, "wi") || prv_is(shows, "fi") || prv_is(shows, "wt") || prv_is(shows, "hl") || prv_is(shows, "fc");
+}
+static bool prv_needs_sun(const char *shows) { return prv_is(shows, "sn") || prv_is(shows, "ss") || prv_is(shows, "mo"); }
 static bool prv_is_steps(const char *shows) { return strcmp(shows, "st") == 0; }
 static bool prv_is_zone(const char *shows) { return strcmp(shows, "tz") == 0; }
 static int prv_is_app(const char *shows) {   // 1 - 5, or 0
@@ -172,7 +202,7 @@ static int prv_is_app(const char *shows) {   // 1 - 5, or 0
 }
 static bool prv_shows_line(int slot) {
   const char *shows = prv_slot_shows(slot);
-  return prv_is_steps(shows) || prv_is_zone(shows) || prv_is_app(shows);
+  return prv_is_steps(shows) || prv_is_zone(shows) || prv_is_app(shows) || prv_needs_weather(shows) || prv_needs_sun(shows);
 }
 
 // What a position's second line shows, or NULL if it hasn't one. (The time digits, and the battery
@@ -194,6 +224,43 @@ static bool prv_any_line(void) {
   return false;
 }
 
+// Whether any position or second line shows what `test` is looking for
+static bool prv_any_shows(bool (*test)(const char *shows)) {
+  for (int i = 0; i < SLOT_COUNT; i++) {
+    const char *second = prv_second_shows(i);
+    if (test(prv_slot_shows(i)) || (second && test(second))) { return true; }
+  }
+  return false;
+}
+static bool prv_is_weather_now(const char *shows) { return prv_is(shows, "we") || prv_is(shows, "wi"); }
+// (the ones that always have an icon to say the weather's old)
+static bool prv_has_weather_icon(const char *shows) { return prv_needs_weather(shows) && !prv_is(shows, "wt"); }
+
+// ---- Weather. The phone sends it when asked, after saving, and as the face opens if it's due.
+#define SUNRISE_ICON    "\uF051"   // (WeatherIcons.ttf's; also in tools/weather_icons.py)
+#define SUNSET_ICON     "\uF052"
+#define STALE_ICON      "\uF03E"
+#define REFRESHING_ICON "\uF04C"
+#define STALE_AFTER (3 * SECONDS_PER_HOUR)
+
+// The refreshing icon shows from a request until the weather comes: for a second at least, so it can be
+// seen, and no longer than 15 if there's no answer
+#define REFRESH_MIN_MS     1000
+#define REFRESH_TIMEOUT_MS 15000
+static bool s_awaiting_weather;
+static AppTimer *s_refresh_min_timer, *s_refresh_timeout_timer;
+
+static bool prv_refreshing(void) { return s_awaiting_weather || s_refresh_min_timer; }
+
+// The icon that says the weather is being fetched, or is too old to say anything about now, or NULL
+static const char *prv_weather_state_icon(void) {
+  if (prv_refreshing()) { return REFRESHING_ICON; }
+  bool fresh = s_readings.weather_time && time(NULL) - s_readings.weather_time < STALE_AFTER;
+  return fresh ? NULL : STALE_ICON;
+}
+
+static bool prv_has_icon(const char *text) { return strchr(text, 0xEF) != NULL; }   // (how U+F000 - U+FFFF start)
+
 typedef struct {
   uint8_t role;      // its text size
   uint8_t split;     // drawn on two lines, split at this space (1 = the first), or 0
@@ -202,10 +269,12 @@ typedef struct {
   int16_t step;      // px between two lines
 } LineFit;
 static LineFit s_line[SLOT_COUNT];
+static bool s_narrow[SLOT_COUNT];   // a high and low that only fits without its spaces, or sunrise and sunset without AM and PM
 
 static void prv_load_readings(void) {
   memset(&s_readings, 0, sizeof(s_readings));
   s_readings.tz_offset = TZ_UNKNOWN;
+  s_readings.sunrise = s_readings.sunset = -1;
   if (persist_exists(READINGS_KEY)) { persist_read_data(READINGS_KEY, &s_readings, sizeof(s_readings)); }
 }
 
@@ -226,8 +295,6 @@ static void prv_read_steps(void) {
 }
 #endif
 
-#define TEXT_MAX 40   // bytes: the longest text a position shows
-
 // ---------------------------------------------------------------------------------------------
 // Fonts
 // ---------------------------------------------------------------------------------------------
@@ -241,11 +308,16 @@ static const uint32_t BITMAP_FONT_IDS[2][ROLE_COUNT] = {
 // From the top of the text box to the middle of its capitals, in half pixels, as the fonts come
 // out of the build (tools/font_metrics.py prints them)
 static const int8_t BITMAP_CAP_MIDDLE[2][ROLE_COUNT] = { { 31, 13, 11, 10 }, { 29, 12, 11, 10 } };
+#define ICON_MIDDLE 16   // the weather icons', the same way
 
 static void prv_unload_bitmap_fonts(void) {
   if (!s_bitmap_font_loaded) { return; }
   for (int i = 0; i < ROLE_COUNT; i++) { fonts_unload_custom_font(s_bitmap_font[i]); }
   s_bitmap_font_loaded = 0;
+#ifdef HAS_LINES
+  if (s_weather_font) { fonts_unload_custom_font(s_weather_font); }
+  s_weather_font = NULL;
+#endif
 }
 #endif
 
@@ -269,6 +341,7 @@ static bool prv_slot_uses_fctx(int slot) {
 #ifdef HAS_FCTX
 static uint16_t s_accents[ACCENTS_MAX];   // the accented letters it was loaded with
 static int s_accent_count;
+static bool prv_weather_text(const char *shows, bool side, bool narrow, char *out);
 #endif
 
 // Loads the chosen font (only that one is kept in memory). Does nothing if it already is.
@@ -286,10 +359,14 @@ static void prv_load_fonts(void) {
 #ifdef HAS_FCTX
   bool wanted = true;
 #ifdef HAS_BITMAP_TEXT
+  if (!s_weather_font && (prv_any_shows(prv_needs_weather) || prv_any_shows(prv_needs_sun))) {
+    s_weather_font = fonts_load_custom_font(resource_get_handle(RESOURCE_ID_FONT_WEATHER_13));
+  }
   wanted = false;   // (diorite, flint: only for positions that aren't at 100%)
   for (int i = 0; i < SLOT_COUNT; i++) { if (settings.SlotSize[i] != 100) { wanted = true; } }
 #endif
-  // the accented letters in what the wearer or the Pebble app wrote
+  // the accented letters in what the wearer or the Pebble app wrote, and the weather icons
+  char weather[TEXT_MAX];
   uint16_t accents[ACCENTS_MAX];
   int count = accents_collect(settings.Logo, accents, 0);
   count = accents_collect(settings.TZLabel, accents, count);
@@ -298,6 +375,8 @@ static void prv_load_fonts(void) {
     int app = prv_is_app(prv_slot_shows(i)), second_app = second ? prv_is_app(second) : 0;
     if (app) { count = accents_collect(s_readings.app[app - 1], accents, count); }
     if (second_app) { count = accents_collect(s_readings.app[second_app - 1], accents, count); }
+    if (prv_weather_text(prv_slot_shows(i), i == SLOT_LEFT || i == SLOT_RIGHT, false, weather)) { count = accents_collect(weather, accents, count); }
+    if (second && prv_weather_text(second, false, false, weather)) { count = accents_collect(weather, accents, count); }
   }
   if (!wanted) {
     prv_unload_ffont();
@@ -305,8 +384,9 @@ static void prv_load_fonts(void) {
     prv_unload_ffont();
     memcpy(s_accents, accents, count * sizeof(accents[0]));
     s_accent_count = count;
+    const uint32_t files[] = { font == FONT_JOHNSTON ? RESOURCE_ID_JOHNSTON_ACCENTS : RESOURCE_ID_CONTHRAX_ACCENTS, RESOURCE_ID_WEATHER_ICONS };
     s_ffont = accents_load_font(font == FONT_JOHNSTON ? RESOURCE_ID_FONT_JOHNSTON_FCTX : RESOURCE_ID_FONT_CONTHRAX_FCTX,
-                                font == FONT_JOHNSTON ? RESOURCE_ID_JOHNSTON_ACCENTS : RESOURCE_ID_CONTHRAX_ACCENTS, accents, count);
+                                files, ARRAY_LENGTH(files), accents, count);
     s_ffont_loaded = s_ffont ? font : 0;
   }
 #endif
@@ -388,19 +468,90 @@ static void prv_date_text(int format, bool short_month, int weekday, int month, 
 
 #ifdef HAS_LINES
 // A time in the watch's clock style, with the settings for leading zeros
-static void prv_clock_text(int hour, int minute, bool am_pm, char *out) {
+static void prv_clock_text(int hour, int minute, bool am_pm, char *out, size_t size) {
   if (clock_is_24h_style()) {
-    snprintf(out, TEXT_MAX, settings.RemoveZero24h ? "%d:%02d" : "%02d:%02d", hour, minute);
+    snprintf(out, size, settings.RemoveZero24h ? "%d:%02d" : "%02d:%02d", hour, minute);
   } else {
-    int length = snprintf(out, TEXT_MAX, settings.AddZero12h ? "%02d:%02d" : "%d:%02d", hour % 12 ? hour % 12 : 12, minute);
-    if (am_pm) { snprintf(out + length, TEXT_MAX - length, hour < 12 ? " AM" : " PM"); }
+    int length = snprintf(out, size, settings.AddZero12h ? "%02d:%02d" : "%d:%02d", hour % 12 ? hour % 12 : 12, minute);
+    if (am_pm) { snprintf(out + length, size - length, hour < 12 ? " AM" : " PM"); }
   }
+}
+
+// What a line about the weather, sun or moon says, or false if it isn't about those. side: for the left
+// or right position, which are narrower. narrow: it didn't fit, so with what can be left out left out.
+// Left and right have room for the tall icons at their full size: swaps a leading one for that copy
+static void prv_full_size(char *text) {
+  if ((uint8_t)text[0] != 0xEF) { return; }
+  uint16_t code = 0xF000 | (((uint8_t)text[1] & 0x3F) << 6) | ((uint8_t)text[2] & 0x3F);
+  for (size_t i = 0; i < ARRAY_LENGTH(TALL_ICONS); i++) {
+    if (TALL_ICONS[i] == code) {
+      text[1] += 0x20;   // (+ 0x800)
+      return;
+    }
+  }
+}
+
+static bool prv_weather_text(const char *shows, bool side, bool narrow, char *out) {
+  side = side || narrow;
+  bool forecast = prv_is(shows, "fc"), on_side = side;
+  if (!prv_needs_weather(shows) && !prv_needs_sun(shows)) { return false; }
+  strcpy(out, "--");
+  if (prv_is(shows, "we") || prv_is(shows, "wi")) {   // (an old temperature stays, beside the icon that says so)
+    const char *icon = prv_weather_state_icon();
+    bool temp = prv_is(shows, "we") && s_readings.weather_time;
+    snprintf(out, TEXT_MAX, "%s%s%s%s", icon ? icon : safe_weather_condition(s_readings.icon), temp && side ? " " : "",
+             temp ? s_readings.temp : "", temp ? "°" : "");
+
+  } else if (prv_is(shows, "fi")) {
+    const char *icon = prv_any_shows(prv_is_weather_now) ? NULL : prv_weather_state_icon();
+    if (!icon && s_readings.weather_time) { icon = safe_weather_condition(s_readings.forecast_icon); }
+    if (icon) { snprintf(out, TEXT_MAX, "%s", icon); }
+
+  } else if (prv_is(shows, "wt")) {   // (it says it's old only if nothing with an icon does)
+    const char *icon = prv_any_shows(prv_has_weather_icon) ? NULL : prv_weather_state_icon();
+    if (s_readings.weather_time) {
+      snprintf(out, TEXT_MAX, "%s%s%s°", icon ? icon : "", icon && side ? " " : "", s_readings.temp);
+    } else if (icon) {
+      snprintf(out, TEXT_MAX, "%s", icon);
+    }
+
+  } else if (prv_needs_weather(shows)) {   // (it says it's old or being fetched only if no position shows the weather now)
+    const char *icon = prv_any_shows(prv_is_weather_now) ? NULL : prv_weather_state_icon();
+    if (!icon) { icon = forecast && s_readings.weather_time ? safe_weather_condition(s_readings.forecast_icon) : ""; }
+    if (!s_readings.weather_time && !icon[0]) { return true; }
+    int length = snprintf(out, TEXT_MAX, side && icon[0] ? "%s " : "%s", icon);
+    if (!s_readings.weather_time) { return true; }
+    for (const char *c = s_readings.high_low; *c && length < TEXT_MAX - 1; c++) {
+      if (*c != ' ' || !side) { out[length++] = *c; }
+    }
+    out[length] = '\0';
+
+  } else if (prv_is(shows, "mo")) {
+    if (s_readings.sun_time) { snprintf(out, TEXT_MAX, "%s", safe_moon_phase(s_readings.moon)); }
+
+  } else if (s_readings.sun_time && s_readings.sunrise >= 0 && s_readings.sunset >= 0) {
+    char rise[12], set[12];
+    bool am_pm = settings.TZShowAMPM && !(narrow && prv_is(shows, "ss"));   // (which is which is plain with both)
+    prv_clock_text(s_readings.sunrise / 60, s_readings.sunrise % 60, am_pm, rise, sizeof(rise));
+    prv_clock_text(s_readings.sunset / 60, s_readings.sunset % 60, am_pm, set, sizeof(set));
+    int now = s_now.tm_hour * 60 + s_now.tm_min;
+    if (prv_is(shows, "ss")) {
+      snprintf(out, TEXT_MAX, SUNRISE_ICON "%s " SUNSET_ICON "%s", rise, set);
+    } else if (now < s_readings.sunrise || now >= s_readings.sunset) {
+      snprintf(out, TEXT_MAX, "%s%s%s", SUNRISE_ICON, side ? " " : "", rise);
+    } else {
+      snprintf(out, TEXT_MAX, "%s%s%s", SUNSET_ICON, side ? " " : "", set);
+    }
+  }
+  if (on_side) { prv_full_size(out); }
+  return true;
 }
 
 // What a line says ("--" when there's nothing to show). widest: the longest it gets instead, so that
 // nothing moves or changes size with the steps or the time.
-static void prv_line_text(const char *shows, bool widest, char *out) {
+static void prv_line_text(int slot, const char *shows, bool widest, char *out) {
   int app = prv_is_app(shows);
+  if (prv_weather_text(shows, slot == SLOT_LEFT || slot == SLOT_RIGHT, s_narrow[slot], out)) { return; }
   if (prv_is_steps(shows)) {
     int steps = widest && s_steps < 20000 ? 20000 : (int)s_steps;
     char separator = settings.StepSeparator == 1 ? ',' : settings.StepSeparator == 2 ? '.' : 0;
@@ -420,7 +571,7 @@ static void prv_line_text(const char *shows, bool widest, char *out) {
     } else if (s_readings.tz_offset != TZ_UNKNOWN) {
       time_t there = time(NULL) + s_readings.tz_offset;
       struct tm *t = gmtime(&there);
-      prv_clock_text(t->tm_hour, t->tm_min, settings.TZShowAMPM, clock);
+      prv_clock_text(t->tm_hour, t->tm_min, settings.TZShowAMPM, clock, sizeof(clock));
     }
     snprintf(out, TEXT_MAX, settings.TZLabel[0] ? "%s %s" : "%s%s", settings.TZLabel, clock);
 
@@ -435,7 +586,7 @@ static void prv_line_text(const char *shows, bool widest, char *out) {
     struct tm t = *localtime(&when);
     int32_t away = when - time(NULL);
     if (away > -SECONDS_PER_DAY && away < SECONDS_PER_DAY) {
-      prv_clock_text(t.tm_hour, t.tm_min, false, out);
+      prv_clock_text(t.tm_hour, t.tm_min, settings.TZShowAMPM, out, TEXT_MAX);
     } else {
       prv_date_text(DATE_DAY_MONTH, true, t.tm_wday, t.tm_mon, t.tm_mday, 0, out);
     }
@@ -510,6 +661,27 @@ static char *prv_wrap_logo(char *text) {
 
 #endif
 
+// The battery line added to a position, whatever that shows: under its text, or between its two lines.
+// ("Battery & Logo" and "Battery" have their own, and time digits on the left or right have no room.)
+#define LINE_CLEAR (bounds.size.w >= 200 ? 4 : 3)   // px above it (and below, between two lines)
+static bool prv_added_line(int slot) {
+  static const uint8_t choice[SLOT_COUNT] = { [SLOT_TOP] = 1, [SLOT_RIGHT] = 3, [SLOT_BOTTOM] = 2, [SLOT_LEFT] = 4 };
+  if (settings.BatteryLineAt != choice[slot]) { return false; }
+#ifdef HAS_SECOND_LINES
+  if (prv_second_shows(slot)) { return true; }
+#endif
+  const char *shows = prv_slot_shows(slot);
+  if (strcmp(shows, "hr") == 0 && (slot == SLOT_LEFT || slot == SLOT_RIGHT)) { return false; }
+  return strcmp(shows, "em") != 0 && strcmp(shows, "lo") != 0 && !(strcmp(shows, "ba") == 0 && settings.EnableBatteryLine);
+}
+
+// On the left and right, any line but "Battery & Logo"'s (which already is) is put level with the 9 or 3
+// o'clock tick, and the text above it
+static bool prv_side_line(int slot) {
+  if (slot != SLOT_LEFT && slot != SLOT_RIGHT) { return false; }
+  return prv_added_line(slot) || (strcmp(prv_slot_shows(slot), "ba") == 0 && settings.EnableBatteryLine);
+}
+
 static bool prv_shows_battery(int slot) { return strcmp(prv_slot_shows(slot), "lo") == 0 || strcmp(prv_slot_shows(slot), "ba") == 0; }
 static bool prv_shows_logo(int slot) { return strcmp(prv_slot_shows(slot), "lo") == 0 || strcmp(prv_slot_shows(slot), "lg") == 0; }
 
@@ -575,11 +747,42 @@ static SlotLayout s_slot[SLOT_COUNT];
 static uint8_t s_date_role[SLOT_COUNT];   // the size each position's date is drawn at,
 static bool s_short_month[SLOT_COUNT];    // and whether its month is cut to three letters
 
+#if defined(HAS_BITMAP_TEXT) && defined(HAS_LINES)
+#define ICON_GAP 2   // px after an icon
+// Bitmap fonts: the weather icons are in a font of their own. Copies the next piece of text that's all one
+// icon, or none, and returns what's after it.
+static const char *prv_next_piece(const char *text, char *piece, bool *icon) {
+  *icon = (uint8_t)text[0] == 0xEF;
+  int length = *icon ? 3 : strcspn(text, "\xEF");
+  memcpy(piece, text, length);
+  piece[length] = '\0';
+  return text + length;
+}
+static int prv_piece_width(const char *piece, bool icon, bool last, int role) {
+  int width = graphics_text_layout_get_content_size(piece, icon ? s_weather_font : s_bitmap_font[role], GRect(0, 0, 144, 40),
+                                                    GTextOverflowModeWordWrap, GTextAlignmentLeft).w;
+  return icon && !last ? width + ICON_GAP : width;
+}
+static int prv_pieces_width(const char *text, int role) {
+  char piece[TEXT_MAX];
+  bool icon;
+  int width = 0;
+  while (*text) {
+    text = prv_next_piece(text, piece, &icon);
+    width += prv_piece_width(piece, icon, !*text, role);
+  }
+  return width;
+}
+#endif
+
 static fixed_t prv_width(int slot, int role, const char *text) {
 #ifdef HAS_FCTX
   if (prv_slot_uses_fctx(slot)) { return prv_text_width(role, text); }
 #endif
 #ifdef HAS_BITMAP_TEXT
+#ifdef HAS_LINES
+  if (s_weather_font && prv_has_icon(text)) { return INT_TO_FIXED(prv_pieces_width(text, role)); }
+#endif
   return INT_TO_FIXED(graphics_text_layout_get_content_size(text, s_bitmap_font[role], GRect(0, 0, 144, 40),
                                                             GTextOverflowModeWordWrap, GTextAlignmentLeft).w);
 #else
@@ -618,6 +821,7 @@ static void prv_place_date(int slot, SlotLayout *l) {
     s_date_role[slot] = ROLE_LOGO;
     width = FIXED_TO_INT(prv_widest_date(slot, ROLE_LOGO)) + 1;
   }
+  if (prv_added_line(slot) && width < layout.battery_line) { width = layout.battery_line; }   // (there's room for that)
   int from_middle = slot == SLOT_RIGHT ? l->x - half : half - l->x;
   if (from_middle - width / 2 < inner) { from_middle = inner + width / 2; }
   if (from_middle + width / 2 > outer) { from_middle = outer - width / 2; }
@@ -653,6 +857,19 @@ static int prv_line_reach(int slot, int y, int half) {
   return reach;
 }
 
+// px between two rows when either has a weather icon: enough for the tallest icon, whichever it is now
+// (tools/weather_icons.py: TALLEST is 8/5 of the text size)
+#define ICON_CLEAR 4
+// half a row's height: 0 for text, 1 with an icon, 2 with a full size tall one (U+F800 on: EF A0 ...)
+static int prv_icon_kind(const char *text) {
+  const char *icon = text ? strchr(text, 0xEF) : NULL;
+  return !icon ? 0 : (uint8_t)icon[1] >= 0xA0 ? 2 : 1;
+}
+static int prv_row_half(int role, int kind) { return layout.text_size[role] * (kind == 2 ? 5 : kind ? 4 : 2) / 5; }
+static int prv_icon_step(int role, int above, int below) {
+  return prv_row_half(role, above) + prv_row_half(role, below) + ICON_CLEAR;
+}
+
 // Tries a line at a size, on one or two lines: how much of that size fits (%, up to 100)
 static int prv_try_line(int slot, SlotLayout *l, const char *text, int role, int split) {
   LineFit *line = &s_line[slot];
@@ -666,15 +883,23 @@ static int prv_try_line(int slot, SlotLayout *l, const char *text, int role, int
   }
   line->role = role;
   line->split = split;
-  line->step = second ? layout.text_size[role] + 1 : 0;
+  bool icon = prv_has_icon(text);   // (they're twice the capitals' height)
+  line->step = !second ? 0 : icon ? prv_icon_step(role, prv_icon_kind(part), prv_icon_kind(second)) : layout.text_size[role] + 1;
+  // an icon alone above its text sits a little further off, or closer for the small sunrise and sunset ones
+  if (second && icon && !prv_has_icon(second) && (uint8_t)part[0] == 0xEF && !part[3]) {
+    line->step += (uint8_t)part[1] == 0x81 && ((uint8_t)part[2] == 0x91 || (uint8_t)part[2] == 0x92) ? -2 : 2;
+  }
   int y = FIXED_TO_INT(prv_cap_middle(role, l->date_y, false));
-  int half = (layout.text_size[role] * 4 / 5 + line->step) / 2 + 1;
+  // (under an icon on its own, only the text's row is wide enough to matter)
+  bool under = second && icon && !prv_has_icon(second) && (uint8_t)part[0] == 0xEF && !part[3];
+  int half = (layout.text_size[role] * (under ? 4 : icon ? 8 : 4) / 5 + line->step) / 2 + 1;
   int reach = prv_line_reach(slot, y, half), middle = bounds.size.w / 2;
   if (slot == SLOT_TOP || slot == SLOT_BOTTOM) {
     line->room = 2 * reach;
     l->x = middle;
   } else {   // between the hand's centre and the ticks, as near its usual place as it can be
     int inner = settings.CentreSize + 3, usual = layout.slot[slot].x - middle, width = FIXED_TO_INT(wide) + 1;
+    if (prv_added_line(slot) && width < layout.battery_line) { width = layout.battery_line; }
     if (usual < 0) { usual = -usual; }
     line->room = reach - inner;
     if (width > line->room) { width = line->room; }
@@ -692,9 +917,16 @@ static int prv_try_line(int slot, SlotLayout *l, const char *text, int role, int
 // colour watches: it breaks up on the others) a bit smaller still. Whatever's too long even then is
 // cut short as it's drawn.
 #define LINE_SMALLEST PBL_IF_COLOR_ELSE(85, 100)   // % of the logo's size
-static void prv_place_line(int slot, SlotLayout *l) {
+// Whether a line that doesn't fit has something to leave out. (Cut short, it would say something wrong.)
+static bool prv_can_narrow(const char *shows, const char *text) {
+  if (prv_is(shows, "ss")) { return settings.TZShowAMPM && !clock_is_24h_style(); }
+  return prv_needs_weather(shows) && strstr(text, " / ");
+}
+
+static void prv_place_line(int slot, SlotLayout *l, bool narrow) {
+  s_narrow[slot] = narrow;
   char text[TEXT_MAX];
-  prv_line_text(prv_slot_shows(slot), true, text);
+  prv_line_text(slot, prv_slot_shows(slot), true, text);
   // the best place to split it: the space that leaves the shortest longer half
   int spaces = 0, best_split = 0, best_length = TEXT_MAX, length = 0, before = 0;
   for (char *c = text; *c; c++) { length += ((uint8_t)*c & 0xC0) != 0x80; }   // (letters, not bytes)
@@ -707,13 +939,28 @@ static void prv_place_line(int slot, SlotLayout *l) {
     if (longer < best_length) { best_length = longer; best_split = spaces; }
   }
   if (best_split && prv_is_zone(prv_slot_shows(slot)) && settings.TZLabel[0]) { best_split = 1; }   // after the label
+  if (prv_needs_weather(prv_slot_shows(slot)) && strstr(text, " / ")) { best_split = 0; }   // the high and low stay together
+  // on the left and right an icon always goes above what follows it
+  bool above = (slot == SLOT_LEFT || slot == SLOT_RIGHT) && (uint8_t)text[0] == 0xEF && text[3] == ' ' &&
+               !prv_is(prv_slot_shows(slot), "ss");
+  if (above) { best_split = 1; }
   for (int role = ROLE_DATE; role <= ROLE_LOGO; role++) {
-    if (prv_try_line(slot, l, text, role, 0) == 100) { return; }
+    if (!above && prv_try_line(slot, l, text, role, 0) == 100) { return; }
     if (best_split && prv_try_line(slot, l, text, role, best_split) == 100) { return; }
+  }
+  if (above) {
+    prv_try_line(slot, l, text, ROLE_LOGO, 1);
+    if (s_line[slot].pct < LINE_SMALLEST) { s_line[slot].pct = LINE_SMALLEST; }
+    return;
   }
   int one = prv_try_line(slot, l, text, ROLE_LOGO, 0);
   if (best_split && prv_try_line(slot, l, text, ROLE_LOGO, best_split) < one) { prv_try_line(slot, l, text, ROLE_LOGO, 0); }
-  if (s_line[slot].pct < LINE_SMALLEST) { s_line[slot].pct = LINE_SMALLEST; }
+  if (s_line[slot].pct >= LINE_SMALLEST) { return; }
+  if (!narrow && prv_can_narrow(prv_slot_shows(slot), text)) {
+    prv_place_line(slot, l, true);
+    return;
+  }
+  s_line[slot].pct = LINE_SMALLEST;
 }
 #endif
 
@@ -722,7 +969,7 @@ static void prv_place_line(int slot, SlotLayout *l) {
 // where a date goes on its own
 typedef struct { uint8_t role, pct; int16_t room, y; } PairLine;
 static PairLine s_pair[2][2];   // [top, bottom][first, second]
-#define PAIR_STEP (layout.text_size[ROLE_DATE] + 3)   // px between them
+static uint8_t s_pair_step[2];  // px between them
 
 static const char *prv_pair_shows(int slot, int line) { return line ? prv_second_shows(slot) : prv_slot_shows(slot); }
 
@@ -747,7 +994,7 @@ static void prv_pair_text(int slot, int line, int sample, char *out) {
   } else if (strcmp(shows, "lg") == 0) {
     prv_logo_text(out);
   } else {
-    prv_line_text(shows, widest, out);
+    prv_line_text(slot, shows, widest, out);
   }
 }
 
@@ -764,18 +1011,41 @@ static fixed_t prv_pair_width(int slot, int line, int role) {
 }
 
 // Each line at the date's size if it fits (the logo at its own), or the logo's, or a bit smaller still
-static void prv_place_pair(int slot, SlotLayout *l) {
+static void prv_place_pair(int slot, SlotLayout *l, bool narrow) {
   l->x = bounds.size.w / 2;
+  s_narrow[slot] = narrow;
+  char text[TEXT_MAX];
+  bool icon[2];
+  for (int i = 0; i < 2; i++) {
+    prv_pair_text(slot, i, -1, text);
+    icon[i] = prv_has_icon(text);
+  }
+  int size = layout.text_size[ROLE_DATE], step = icon[0] || icon[1] ? prv_icon_step(ROLE_DATE, icon[0], icon[1]) : size + 3;
+  int half[2] = { size * (icon[0] ? 4 : 2) / 5, size * (icon[1] ? 4 : 2) / 5 };
+  if (prv_added_line(slot)) { step = half[0] + half[1] + 2 + 2 * LINE_CLEAR; }
+  s_pair_step[slot == SLOT_BOTTOM] = step;
+  if (slot == SLOT_BOTTOM && settings.ShowBTQTIcons && layout.icon_alone_x) {   // clear of the icons above it
+    int top = FIXED_TO_INT(prv_cap_middle(ROLE_DATE, l->date_y - step / 2, false)) - half[0] - 1;
+    if (top < layout.bt_y + 17) { l->date_y += layout.bt_y + 17 - top; }
+  }
+  l->line_y = FIXED_TO_INT(prv_cap_middle(ROLE_DATE, l->date_y - step / 2, false)) + half[0] + LINE_CLEAR;   // (if there's one)
   for (int i = 0; i < 2; i++) {
     PairLine *line = &s_pair[slot == SLOT_BOTTOM][i];
-    line->y = l->date_y - PAIR_STEP / 2 + i * PAIR_STEP;
+    line->y = l->date_y - step / 2 + i * step;
     line->role = strcmp(prv_pair_shows(slot, i), "lg") == 0 ? ROLE_LOGO : ROLE_DATE;
     for (;;) {
-      int middle = FIXED_TO_INT(prv_cap_middle(line->role, line->y, false)), half = layout.text_size[line->role] * 2 / 5 + 1;
+      int middle = FIXED_TO_INT(prv_cap_middle(line->role, line->y, false)), half = layout.text_size[line->role] * (icon[i] ? 4 : 2) / 5 + 1;
       line->room = 2 * prv_line_reach(slot, middle, half);
       int width = FIXED_TO_INT(prv_pair_width(slot, i, line->role)) + 1;
       int pct = width <= line->room ? 100 : line->room * 100 / width;
       line->pct = pct < LINE_SMALLEST ? LINE_SMALLEST : pct;
+      if (pct < LINE_SMALLEST && line->role == ROLE_LOGO && !narrow) {
+        prv_pair_text(slot, i, -1, text);
+        if (prv_can_narrow(prv_pair_shows(slot, i), text)) {
+          prv_place_pair(slot, l, true);
+          return;
+        }
+      }
       if (pct == 100 || line->role == ROLE_LOGO) { break; }
       line->role = ROLE_LOGO;
     }
@@ -783,18 +1053,82 @@ static void prv_place_pair(int slot, SlotLayout *l) {
 }
 #endif
 
-static void prv_place_slot(int slot) {
+// Under a position's text: how far down that comes
+static fixed_t prv_text_bottom(int slot, const SlotLayout *l) {
+  const char *shows = prv_slot_shows(slot);
+  int role = s_date_role[slot];
+  if (prv_shows_battery(slot) || prv_shows_logo(slot)) {
+    fixed_t top, bottom;
+    prv_battery_logo_extent(slot, l, &top, &bottom);
+    return bottom;
+  }
+#ifdef HAS_LINES
+  if (prv_shows_line(slot)) {
+    char text[TEXT_MAX];
+    prv_line_text(slot, shows, true, text);
+    role = s_line[slot].role;
+    return prv_cap_middle(role, l->date_y, false) + INT_TO_FIXED(s_line[slot].step) / 2 + prv_em(role) * (prv_has_icon(text) && !s_line[slot].split ? 77 : 38) / 100;
+  }
+#endif
+  if (strcmp(shows, "dt") == 0) { return prv_cap_middle(role, l->date_y, false) + prv_em(role) * 38 / 100; }
+  bool digits = strcmp(shows, "hr") == 0;
+  role = digits ? ROLE_DIGITS : ROLE_BATTERY;
+  return prv_cap_middle(role, digits ? l->digits_y : l->ampm_y, true) + prv_em(role) * 38 / 100;
+}
+
+static void prv_place_side_line(int slot, SlotLayout *l) {
+  l->line_y = layout.slot[slot].line_y;
+  int move;
+#ifdef HAS_LINES
+  if (prv_shows_line(slot) && s_line[slot].split) {   // one part above it and one below
+    char text[TEXT_MAX];
+    prv_line_text(slot, prv_slot_shows(slot), true, text);
+    char *second = prv_split_line(text, s_line[slot].split);
+        int above = prv_row_half(s_line[slot].role, prv_icon_kind(text)), below = prv_row_half(s_line[slot].role, prv_icon_kind(second));
+    s_line[slot].step = above + below + 2 + 2 * LINE_CLEAR;
+    move = l->line_y - LINE_CLEAR - above + s_line[slot].step / 2 - FIXED_TO_INT(prv_cap_middle(s_line[slot].role, l->date_y, false));
+  } else
+#endif
+  {
+    move = l->line_y - LINE_CLEAR - FIXED_TO_INT(prv_text_bottom(slot, l));
+  }
+  if (strcmp(prv_slot_shows(slot), "dt") == 0 && settings.DateFormat[slot] == DATE_WEEKDAY_DAY) {   // centred over it
+    char text[TEXT_MAX];
+    prv_weekday_text(s_now.tm_wday, text);
+    int left = prv_date_x(l, false) - FIXED_TO_INT(prv_width(slot, ROLE_DATE, text)) / 2;
+    int right = prv_date_x(l, true) + FIXED_TO_INT(prv_width(slot, ROLE_DATE, "30")) / 2, across = l->x - (left + right) / 2;
+    l->weekday_x += across;
+    l->day_x += across;
+  }
+  l->ampm_y += move;
+  l->battery_alone_y += move;
+  l->logo_y += move;
+  l->date_y += move;
+}
+
+static void prv_place_added_line(int slot, SlotLayout *l) {
+  if (prv_side_line(slot)) {
+    prv_place_side_line(slot, l);
+    return;
+  }
+  l->line_y = FIXED_TO_INT(prv_text_bottom(slot, l)) + LINE_CLEAR;
+  // clear of the hand's centre, or the ticks
+  int lowest = slot == SLOT_TOP ? bounds.size.h / 2 - settings.CentreSize - 4 : bounds.size.h - TICK_LENGTH - 5;
+  if (l->line_y > lowest) { l->line_y = lowest; }
+}
+
+static void prv_place_text(int slot) {
   SlotLayout *l = &s_slot[slot];
   *l = layout.slot[slot];
 #ifdef HAS_SECOND_LINES
   if (prv_second_shows(slot) && s_ffont) {
-    prv_place_pair(slot, l);
+    prv_place_pair(slot, l, false);
     return;
   }
 #endif
 #ifdef HAS_LINES
   if (prv_shows_line(slot)) {
-    prv_place_line(slot, l);
+    prv_place_line(slot, l, false);
     return;
   }
 #endif
@@ -803,6 +1137,7 @@ static void prv_place_slot(int slot) {
     return;
   }
   if (prv_shows_battery(slot) == prv_shows_logo(slot)) { return; }   // both, or neither
+  if (prv_shows_battery(slot) && settings.EnableBatteryLine && prv_side_line(slot)) { return; }   // its line is level with the tick already
   fixed_t top, bottom;
   prv_battery_logo_extent(slot, l, &top, &bottom);
   fixed_t move = prv_cap_middle(ROLE_BATTERY, l->ampm_y, true) - (top + bottom) / 2;
@@ -812,7 +1147,15 @@ static void prv_place_slot(int slot) {
   l->line_y += px;
   l->logo_y += px;
   // Level with the hand's centre, a logo only just fits on the 144px wide watches: clear of the centre
-  if (bounds.size.w == 144 && prv_shows_logo(slot)) { l->x += slot == SLOT_RIGHT ? 2 : slot == SLOT_LEFT ? -2 : 0; }
+  if (bounds.size.w == 144 && prv_shows_logo(slot) && !prv_side_line(slot)) { l->x += slot == SLOT_RIGHT ? 2 : slot == SLOT_LEFT ? -2 : 0; }
+}
+
+static void prv_place_slot(int slot) {
+  prv_place_text(slot);
+#ifdef HAS_SECOND_LINES
+  if (prv_second_shows(slot)) { return; }   // (prv_place_pair did)
+#endif
+  if (prv_added_line(slot)) { prv_place_added_line(slot, &s_slot[slot]); }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -830,26 +1173,35 @@ static fixed_t prv_cap_height(int role) {
 
 static fixed_t prv_max(fixed_t a, fixed_t b) { return a > b ? a : b; }
 
+// The height of a line of text: its capitals', or its icons'
+static fixed_t prv_line_height(int role, bool icon) { return icon ? prv_em(role) * 8 / 5 : prv_cap_height(role); }
+
 typedef struct { fixed_t cx, cy, left, top, right, bottom; } SlotBox;   // the middle, and distances from it
 static SlotBox s_box[SLOT_COUNT];
 
 // The room a position takes at 100%, for the widest thing it can say (so its size doesn't change
 // with the time). False if it's empty.
-static bool prv_slot_box(int slot, SlotBox *box) {
+static bool prv_text_box(int slot, SlotBox *box) {
   const SlotLayout *l = &s_slot[slot];
   const char *shows = prv_slot_shows(slot);
   box->cx = INT_TO_FIXED(l->x);
 #ifdef HAS_SECOND_LINES
   if (prv_second_shows(slot)) {
     fixed_t width = 0;
+    bool icon = false;
     for (int i = 0; i < 2; i++) {
       const PairLine *line = &s_pair[slot == SLOT_BOTTOM][i];
+      char text[TEXT_MAX];
+      prv_pair_text(slot, i, -1, text);
+      icon = icon || prv_has_icon(text);
       width = prv_max(width, prv_pair_width(slot, i, line->role) * line->pct / 100);
     }
+    if (prv_added_line(slot)) { width = prv_max(width, INT_TO_FIXED(layout.battery_line)); }
     if (width > INT_TO_FIXED(bounds.size.w)) { width = INT_TO_FIXED(bounds.size.w); }
-    box->cy = prv_cap_middle(ROLE_DATE, l->date_y - PAIR_STEP / 2, false) + INT_TO_FIXED(PAIR_STEP) / 2;
+    int step = s_pair_step[slot == SLOT_BOTTOM];
+    box->cy = prv_cap_middle(ROLE_DATE, l->date_y - step / 2, false) + INT_TO_FIXED(step) / 2;
     box->left = box->right = width / 2;
-    box->top = box->bottom = (prv_cap_height(ROLE_DATE) + INT_TO_FIXED(PAIR_STEP)) / 2;
+    box->top = box->bottom = (prv_line_height(ROLE_DATE, icon) + INT_TO_FIXED(step)) / 2;
     return true;
   }
 #endif
@@ -884,14 +1236,15 @@ static bool prv_slot_box(int slot, SlotBox *box) {
   if (prv_shows_line(slot)) {
     const LineFit *line = &s_line[slot];
     char text[TEXT_MAX];
-    prv_line_text(prv_slot_shows(slot), true, text);
+    prv_line_text(slot, prv_slot_shows(slot), true, text);
+    bool icon = prv_has_icon(text);
     char *second = prv_split_line(text, line->split);
     fixed_t width = prv_text_width(line->role, text);
     if (second) { width = prv_max(width, prv_text_width(line->role, second)); }
     if (width > INT_TO_FIXED(line->room) * 100 / line->pct) { width = INT_TO_FIXED(line->room) * 100 / line->pct; }
     box->cy = prv_cap_middle(line->role, l->date_y, false);
     box->left = box->right = width / 2;
-    box->top = box->bottom = (prv_cap_height(line->role) + INT_TO_FIXED(line->step)) / 2;
+    box->top = box->bottom = (prv_line_height(line->role, icon) + INT_TO_FIXED(line->step)) / 2;
     return true;
   }
   bool battery = prv_shows_battery(slot), logo = prv_shows_logo(slot);
@@ -917,6 +1270,26 @@ static bool prv_slot_box(int slot, SlotBox *box) {
   return false;
 }
 
+#endif
+
+#ifdef HAS_FCTX
+static bool prv_slot_box(int slot, SlotBox *box) {
+  if (!prv_text_box(slot, box)) { return false; }
+#ifdef HAS_SECOND_LINES
+  if (prv_second_shows(slot)) { return true; }
+#endif
+  if (prv_side_line(slot)) {   // it grows from the line, which stays level with the tick
+    fixed_t top = box->cy - box->top, bottom = box->cy + box->bottom;
+    box->cy = INT_TO_FIXED(s_slot[slot].line_y + 1);
+    box->top = prv_max(FIX1, box->cy - top);
+    box->bottom = prv_max(FIX1, bottom - box->cy);
+    box->left = box->right = prv_max(box->left, INT_TO_FIXED(layout.battery_line) / 2);
+  } else if (prv_added_line(slot)) {
+    box->left = box->right = prv_max(box->left, INT_TO_FIXED(layout.battery_line) / 2);
+    box->bottom = prv_max(box->bottom, INT_TO_FIXED(s_slot[slot].line_y + 2) - box->cy);
+  }
+  return true;
+}
 #endif
 
 // The 144px wide watches have an icon either side of the bottom position. When it shows a logo too wide
@@ -1060,6 +1433,12 @@ static void prv_draw_text(TextDraw *d, int role, const char *text, int x, int y,
     fctx_set_scale(&d->fctx, FPoint(s_ffont->units_per_em, -s_ffont->units_per_em), FPoint(em, em));
     FPoint middle = FPoint(box->cx + INT_TO_FIXED(fit->dx) + dx * fit->pct / 100,
                                      box->cy + INT_TO_FIXED(fit->dy) + dy * fit->pct / 100);
+    // the space each icon has after it isn't wanted at the end (a moon has none)
+    size_t length = strlen(text);
+    if (length >= 3 && (uint8_t)text[length - 3] == 0xEF &&
+        !((uint8_t)text[length - 2] == 0x82 && (uint8_t)text[length - 1] >= 0x95 && (uint8_t)text[length - 1] <= 0xB0)) {
+      middle.x += em * 157 / 1000;
+    }
     fctx_text_fill(&d->fctx, s_ffont, text, GTextAlignmentCenter, FTextAnchorCapMiddle, 0, middle);
     return;
   }
@@ -1070,6 +1449,21 @@ static void prv_draw_text(TextDraw *d, int role, const char *text, int x, int y,
   int width = logo ? prv_logo_width(d->slot, text) : 120;   // (only the logo wraps)
   GRect box = GRect(x - width / 2, y + (BITMAP_CAP_MIDDLE[0][role] - BITMAP_CAP_MIDDLE[font][role]) / 2, width, 40);
   graphics_context_set_text_color(d->ctx, colour);
+#ifdef HAS_LINES
+  if (s_weather_font && prv_has_icon(text)) {
+    char piece[TEXT_MAX];
+    bool icon;
+    box.origin.x = x - prv_pieces_width(text, role) / 2;
+    int icon_y = y + (BITMAP_CAP_MIDDLE[0][role] - ICON_MIDDLE) / 2;
+    while (*text) {
+      text = prv_next_piece(text, piece, &icon);
+      GRect at = GRect(box.origin.x, icon ? icon_y : box.origin.y, 144, 40);
+      graphics_draw_text(d->ctx, piece, icon ? s_weather_font : s_bitmap_font[role], at, GTextOverflowModeWordWrap, GTextAlignmentLeft, NULL);
+      box.origin.x += prv_piece_width(piece, icon, !*text, role);
+    }
+    return;
+  }
+#endif
   graphics_draw_text(d->ctx, text, s_bitmap_font[role], box, GTextOverflowModeWordWrap, GTextAlignmentCenter, NULL);
 #endif
 }
@@ -1107,7 +1501,7 @@ static void prv_draw_line(TextDraw *d) {
   const SlotLayout *l = &s_slot[d->slot];
   GColor colour = SLOT_COLOUR(d->slot, DateColor, BWDateColor);
   char text[TEXT_MAX];
-  prv_line_text(prv_slot_shows(d->slot), false, text);
+  prv_line_text(d->slot, prv_slot_shows(d->slot), false, text);
   char *second = prv_split_line(text, line->split);
   int y = second ? l->date_y - line->step / 2 : l->date_y, room = line->room * 100 / line->pct;
   if (second) {
@@ -1209,6 +1603,7 @@ static void prv_text_update_proc(Layer *layer, GContext *ctx) {
     d.line_pct = 100;
 #endif
     prv_draw_slot(&d, percent);
+    if (prv_added_line(d.slot)) { prv_draw_battery_line(&d, percent); }
   }
 #ifdef HAS_FCTX
   if (any_fctx) { fctx_deinit_context(&d.fctx); }
@@ -1374,6 +1769,97 @@ static void prv_connection_handler(bool connected) {
   }
 }
 
+#ifdef HAS_LINES
+// ---------------------------------------------------------------------------------------------
+// Weather
+// ---------------------------------------------------------------------------------------------
+
+static void prv_show_weather_state(void) {
+  prv_update_layout();
+  layer_mark_dirty(s_text_layer);
+}
+
+static void prv_refresh_shown(void *context) {
+  s_refresh_min_timer = NULL;
+  prv_show_weather_state();
+}
+
+static void prv_refresh_give_up(void *context) {
+  s_refresh_timeout_timer = NULL;
+  s_awaiting_weather = false;
+  prv_show_weather_state();
+}
+
+static void prv_refresh_done(void) {   // an answer: the icon goes once it's had its second
+  s_awaiting_weather = false;
+  if (s_refresh_timeout_timer) { app_timer_cancel(s_refresh_timeout_timer); }
+  s_refresh_timeout_timer = NULL;
+}
+
+static void prv_refresh_start(void) {
+  if (!prv_any_shows(prv_needs_weather)) { return; }
+  prv_refresh_done();
+  s_awaiting_weather = true;
+  s_refresh_timeout_timer = app_timer_register(REFRESH_TIMEOUT_MS, prv_refresh_give_up, NULL);
+  if (s_refresh_min_timer) { app_timer_cancel(s_refresh_min_timer); }
+  s_refresh_min_timer = app_timer_register(REFRESH_MIN_MS, prv_refresh_shown, NULL);
+  prv_show_weather_state();
+}
+
+// Asks the phone for the weather, or for just the sun and moon if that's all a position shows. True if
+// the request went.
+static bool prv_request_weather(void) {
+  if (!connection_service_peek_pebble_app_connection() || !messages_request(0, 0)) { return false; }
+  prv_refresh_start();
+  return true;
+}
+
+// Once it's due, and not again for a while if there's no answer
+#define ASK_AGAIN    (10 * SECONDS_PER_MINUTE)
+#define SUN_INTERVAL (6 * SECONDS_PER_HOUR)
+static void prv_ask_for_weather(void) {
+  static time_t asked;
+  bool weather = prv_any_shows(prv_needs_weather);
+  if (!weather && !prv_any_shows(prv_needs_sun)) { return; }
+  time_t now = time(NULL);
+  int32_t age = now - (weather ? s_readings.weather_time : s_readings.sun_time);
+  // (30 seconds early, or an answer that took a moment would put every update a minute later)
+  if (age >= 0 && age < (weather ? settings.WeatherMinutes * SECONDS_PER_MINUTE : SUN_INTERVAL) - 30) { return; }
+  if (asked && now >= asked && now - asked < ASK_AGAIN) { return; }
+  if (prv_request_weather()) { asked = now; }
+}
+
+// Two shakes within two seconds ask for weather, at most once a minute. (Taps closer together than the
+// minimum are one flick of the wrist registering twice.) As Tangent.
+#define DOUBLE_SHAKE_MS  2000
+#define SHAKE_MIN_GAP_MS 400
+static void prv_shake(AccelAxisType axis, int32_t direction) {
+  static int64_t first;   // 0: no first shake waiting for its second
+  static time_t asked;
+  time_t now;
+  uint16_t ms;
+  time_ms(&now, &ms);
+  int64_t at = (int64_t)now * 1000 + ms, gap = at - first;
+  if (first && gap >= 0 && gap < SHAKE_MIN_GAP_MS) { return; }
+  if (!first || gap < 0 || gap > DOUBLE_SHAKE_MS) {
+    first = at;
+    return;
+  }
+  first = 0;
+  if (asked && now >= asked && now - asked < SECONDS_PER_MINUTE) { return; }
+  if (prv_request_weather()) { asked = now; }
+}
+
+// Shakes are only listened for while they'd do something
+static void prv_listen_for_shakes(void) {
+  static bool listening;
+  bool wanted = settings.ShakeWeather && prv_any_shows(prv_needs_weather);
+  if (wanted == listening) { return; }
+  listening = wanted;
+  if (wanted) { accel_tap_service_subscribe(prv_shake); } else { accel_tap_service_unsubscribe(); }
+}
+#endif
+
 // ---------------------------------------------------------------------------------------------
 // Settings from the phone
 // ---------------------------------------------------------------------------------------------
@@ -1417,6 +1903,29 @@ static bool prv_readings_received(DictionaryIterator *iter) {
     s_readings.tz_offset = messages_tuple_int(offset_t);
     any = true;
   }
+  Tuple *moon_t = dict_find(iter, MESSAGE_KEY_MoonPhase);   // always with sunrise and sunset
+  if (moon_t) {
+    s_readings.moon = messages_tuple_int(moon_t);
+    s_readings.sunrise = prv_int(iter, MESSAGE_KEY_Sunrise, -1, -1, 24 * 60);
+    s_readings.sunset = prv_int(iter, MESSAGE_KEY_Sunset, -1, -1, 24 * 60);
+    s_readings.sun_time = time(NULL);
+    any = true;
+  }
+  Tuple *temp_t = dict_find(iter, MESSAGE_KEY_WeatherTemp), *high_low_t = dict_find(iter, MESSAGE_KEY_WeatherHighLow);
+  if (temp_t && high_low_t) {
+    messages_tuple_text(temp_t, s_readings.temp, sizeof(s_readings.temp));
+    messages_tuple_text(high_low_t, s_readings.high_low, sizeof(s_readings.high_low));
+    s_readings.icon = prv_int(iter, MESSAGE_KEY_WeatherIcon, 0, 0, 255);
+    s_readings.forecast_icon = prv_int(iter, MESSAGE_KEY_WeatherForecastIcon, 0, 0, 255);
+    s_readings.weather_time = time(NULL);
+    prv_refresh_done();
+    any = true;
+  }
+  Tuple *refreshing_t = dict_find(iter, MESSAGE_KEY_WeatherRefreshing);   // the phone is fetching it, or couldn't
+  if (refreshing_t) {
+    if (messages_tuple_int(refreshing_t)) { prv_refresh_start(); } else { prv_refresh_done(); }
+    any = true;
+  }
   if (!any) { return false; }
   persist_write_data(READINGS_KEY, &s_readings, sizeof(s_readings));
   prv_update_layout();
@@ -1457,6 +1966,8 @@ static void prv_inbox_received_handler(DictionaryIterator *iter, void *context) 
   if (label_t) { messages_tuple_text(label_t, settings.TZLabel, sizeof(settings.TZLabel)); }
   prv_get_bool(iter, MESSAGE_KEY_TZShowAMPM, &settings.TZShowAMPM);
   settings.StepSeparator = prv_int(iter, MESSAGE_KEY_StepSeparator, settings.StepSeparator, 0, 3);
+  settings.WeatherMinutes = prv_int(iter, MESSAGE_KEY_UpSlider, settings.WeatherMinutes, 15, 120);
+  prv_get_bool(iter, MESSAGE_KEY_ShakeToRefreshWeather, &settings.ShakeWeather);
 #ifdef HAS_SECOND_LINES
   prv_get_code(iter, MESSAGE_KEY_PosTop2, settings.Second[0]);
   prv_get_code(iter, MESSAGE_KEY_PosBottom2, settings.Second[1]);
@@ -1471,6 +1982,7 @@ static void prv_inbox_received_handler(DictionaryIterator *iter, void *context) 
   prv_get_bool(iter, MESSAGE_KEY_RemoveZero24h, &settings.RemoveZero24h);
   prv_get_bool(iter, MESSAGE_KEY_EnableBattery, &settings.EnableBattery);
   prv_get_bool(iter, MESSAGE_KEY_EnableBatteryLine, &settings.EnableBatteryLine);
+  settings.BatteryLineAt = prv_int(iter, MESSAGE_KEY_BatteryLineAt, settings.BatteryLineAt, 0, 4);
   prv_get_bool(iter, MESSAGE_KEY_showMajorTick, &settings.showMajorTick);
   prv_get_bool(iter, MESSAGE_KEY_showMinorTick, &settings.showMinorTick);
   int ticks = prv_int(iter, MESSAGE_KEY_MinorTickCount, settings.MinorTickCount, 0, 60);
@@ -1529,6 +2041,7 @@ static void prv_inbox_received_handler(DictionaryIterator *iter, void *context) 
   prv_save_settings();
 #ifdef HAS_LINES
   prv_read_steps();
+  prv_listen_for_shakes();
 #endif
   prv_update_layout();
   layer_mark_dirty(s_bg_layer);   // (Pebble redraws the whole window)
@@ -1545,10 +2058,12 @@ static void prv_read_time(void) {
 
 static void prv_tick_handler(struct tm *tick_time, TimeUnits units_changed) {
   s_now = *tick_time;
+  if (units_changed & DAY_UNIT) { prv_update_layout(); }   // (a date over a battery line is centred by its width)
 #ifdef HAS_LINES
   if (prv_any_line()) {
     prv_read_steps();
-    prv_update_layout();   // (a complication's time can turn into a date)
+    prv_update_layout();   // (a complication's time can turn into a date, and weather gets old)
+    prv_ask_for_weather();
   }
 #endif
   layer_mark_dirty(s_bg_layer);
@@ -1582,11 +2097,20 @@ static void prv_window_load(Window *window) {
   prv_phone_back_after_outage(connection_service_peek_pebble_app_connection());
   connection_service_subscribe((ConnectionHandlers) { .pebble_app_connection_handler = prv_connection_handler });
   tick_timer_service_subscribe(MINUTE_UNIT, prv_tick_handler);
+#ifdef HAS_LINES
+  prv_listen_for_shakes();
+#endif
 }
 
 static void prv_window_unload(Window *window) {
   connection_service_unsubscribe();
   tick_timer_service_unsubscribe();
+#ifdef HAS_LINES
+  accel_tap_service_unsubscribe();
+  if (s_refresh_min_timer) { app_timer_cancel(s_refresh_min_timer); }
+  s_refresh_min_timer = NULL;
+  prv_refresh_done();
+#endif
   layer_destroy(s_hand_layer);
   layer_destroy(s_text_layer);
   layer_destroy(s_icons_layer);
@@ -1614,9 +2138,9 @@ static void prv_init(void) {
   window_stack_push(s_window, true);
 
   app_message_register_inbox_received(prv_inbox_received_handler);
-  // Inbox: the biggest settings message is ~560 bytes (colour watches, 17-letter logo).
-  // Outbox: the watch never sends anything, so as small as it goes.
-  messages_open(PBL_IF_COLOR_ELSE(768, 640), MESSAGES_OUTBOX_INT32S(1));
+  // Inbox: the biggest settings message is ~750 bytes (~570 on black & white watches).
+  // Outbox: the watch only ever asks for weather.
+  messages_open(PBL_IF_COLOR_ELSE(1024, 768), MESSAGES_OUTBOX_INT32S(1));
 }
 
 static void prv_deinit(void) {

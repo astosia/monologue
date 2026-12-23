@@ -19,6 +19,15 @@ var SHOWS = [
   { "label": "Logo", "value": "lg" }
 ];
 var SHOWS_MORE = SHOWS.concat([   // (not on aplite)
+  { "label": "Weather now", "value": "we" },
+  { "label": "Current weather icon", "value": "wi" },
+  { "label": "Current temperature", "value": "wt" },
+  { "label": "Today's forecast icon", "value": "fi" },
+  { "label": "Today's high and low", "value": "hl" },
+  { "label": "Today's forecast with high and low", "value": "fc" },
+  { "label": "Next sunrise or sunset", "value": "sn" },
+  { "label": "Sunrise and sunset", "value": "ss" },
+  { "label": "Moon", "value": "mo" },
   { "label": "Steps", "value": "st" },
   { "label": "Second time zone", "value": "tz" }
 ], [1, 2, 3, 4, 5].map(function(n) { return { "label": "Pebble app complication " + n, "value": "p" + n }; }));
@@ -83,6 +92,19 @@ function colour(key, label, value, set, more) {
   var item = { "type": "color", "messageKey": key, "label": label, "defaultValue": value, "capabilities": [set] };
   Object.keys(more || {}).forEach(function(k) { item[k] = more[k]; });
   return item;
+}
+
+// (the same setting: only one of the two is on any watch's page)
+function batteryLineAt(description, watches) {
+  return { "type": "select", "messageKey": "BatteryLineAt", "label": "Add a battery line", "defaultValue": "0",
+           "description": description, "capabilities": watches,
+           "options": [
+             { "label": "No", "value": "0" },
+             { "label": "To the top position", "value": "1" },
+             { "label": "To the right position", "value": "3" },
+             { "label": "To the bottom position", "value": "2" },
+             { "label": "To the left position", "value": "4" }
+           ] };
 }
 
 // A position's own colour over a theme: a switch, and a picker that only shows while it's on. (With
@@ -150,6 +172,8 @@ module.exports = [
              position("Bottom", "PosBottom", "DateBottom", "SizeBottom", "dt", true),
              position("Left", "PosLeft", "DateLeft", "SizeLeft", "hr"), [
       // Each only shows while a position uses it (initFaceRules in modifications.js)
+      batteryLineAt("Under what it shows (not under time digits on the left or right)", SMALL),
+      batteryLineAt("Under what it shows, or between its two lines (not under time digits on the left or right)", BIG_WATCHES),
       { "type": "text", "id": "APP_HELP", "capabilities": ["NOT_PLATFORM_APLITE"],
         "defaultValue": "Pebble app complications 1 to 5 are the ones you've listed in the Pebble app, under Plugins > Complications, in the same order. They need Pebble app 2.0 or later." },
       // (a search box: initTimeZone in modifications.js)
@@ -159,8 +183,8 @@ module.exports = [
       { "type": "input", "messageKey": "TZLabel", "label": "Second time zone label", "defaultValue": "",
         "description": "Up to 3 letters before the time, e.g. NYC. Blank for the time only",
         "attributes": { "maxlength": 3 }, "capabilities": ["NOT_PLATFORM_APLITE"] },
-      toggle("TZShowAMPM", "Second time zone AM/PM", false,
-             { "description": "On a 12-hour clock", "capabilities": ["NOT_PLATFORM_APLITE"] }),
+      toggle("TZShowAMPM", "AM/PM after times", false,
+             { "description": "On a 12-hour clock: the second time zone, sunrise, sunset and times from the Pebble app's complications", "capabilities": ["NOT_PLATFORM_APLITE"] }),
       { "type": "select", "messageKey": "StepSeparator", "label": "Steps thousands separator", "defaultValue": "0",
         "capabilities": ["NOT_PLATFORM_APLITE"],
         "options": [
@@ -211,7 +235,7 @@ module.exports = [
     "items": [
       { "type": "heading", "defaultValue": "Battery & Logo" },
       toggle("EnableBattery", "Battery Value visible", true),
-      toggle("EnableBatteryLine", "Battery Line visible", true),
+      toggle("EnableBatteryLine", "Battery Line visible", true, { "description": "For Battery & Logo and Battery. To add one to another position, see the Layout tab" }),
       {
         "type": "input",
         "messageKey": "LogoText",
@@ -220,6 +244,36 @@ module.exports = [
         "description": "Up to 17 letters (accents too), numbers and symbols",
         "attributes": { "placeholder": "monologue", "maxlength": 17 }
       }
+    ]
+  },
+  {
+    "type": "section",
+    "capabilities": ["NOT_PLATFORM_APLITE"],
+    "items": [   // (which show depends on the positions: initFaceRules in modifications.js)
+      { "type": "heading", "id": "WEATHER_HEADING", "defaultValue": "Weather" },
+      { "type": "text", "id": "WEATHER_NONE",
+        "defaultValue": "To show the weather, sunrise, sunset or the moon, choose it for a position on the Layout tab." },
+      toggle("WeatherUnit", "Temperature in °C (off) or °F (on)", false),
+      // (a search box: initPlaceSearch in modifications.js)
+      { "type": "input", "messageKey": "LocationQuery", "label": "Location", "defaultValue": "",
+        "description": "Start typing a town, city or postcode, then pick from the list. Leave blank to use your phone's location. Places are from © OpenStreetMap.",
+        "attributes": { "placeholder": "Phone's location" } },
+      { "type": "input", "messageKey": "Lat", "label": "", "defaultValue": "" },    // (hidden: the place picked)
+      { "type": "input", "messageKey": "Long", "label": "", "defaultValue": "" },
+      { "type": "select", "messageKey": "WeatherProv", "label": "Weather provider", "defaultValue": "ds",
+        "options": [
+          { "label": "Open-Meteo", "value": "ds" },
+          { "label": "OpenWeatherMap (One Call 3.0)", "value": "owm" },
+          { "label": "OpenWeatherMap (One Call 4.0)", "value": "owm4" }
+        ] },
+      { "type": "input", "messageKey": "APIKEY_User", "label": "OpenWeatherMap API key", "defaultValue": "",
+        "description": "OpenWeatherMap needs a key of your own, and a One Call subscription on your account",
+        "attributes": { "placeholder": "Paste your key here" } },
+      slider("UpSlider", "Minutes between weather updates", 30, 15, 120, 15),
+      toggle("RefreshWeatherOnLaunch", "Refresh weather on launch", false,
+             { "description": "Each time the watchface opens. Off: only when the last reading is older than the time above" }),
+      toggle("ShakeToRefreshWeather", "Double shake to refresh weather", false,
+             { "description": "Shake twice within 2 seconds (at most once a minute)" })
     ]
   },
   {

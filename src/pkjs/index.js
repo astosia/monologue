@@ -6,6 +6,7 @@ var messages = require('./messages')(messageKeys);
 var THEMES = require('./themes');
 var BACKGROUND_MAPS = require('./background_maps.json');
 var TIME_ZONES = require('./time_zones.json');
+var weather = require('./weather');
 
 var BACKGROUND_STYLES = require('./background_styles.json').styles;
 // The settings page gets the themes and the watch's own fonts (for its preview) with it
@@ -17,7 +18,7 @@ var SPELT_OUT = { '€': 'EUR ', '\u2018': "'", '\u2019': "'", '\u201C': '"', '\
 
 var clay = new Clay(clayConfig, customClay, {
   autoHandleEvents: false,
-  userData: { themes: THEMES, fonts: PREVIEW_FONTS, accents: PREVIEW_ACCENTS, speltOut: SPELT_OUT, dates: require('./date_names.json'),
+  userData: { themes: THEMES, fonts: PREVIEW_FONTS, accents: PREVIEW_ACCENTS, icons: require('./preview_icons.json'), speltOut: SPELT_OUT, dates: require('./date_names.json'),
               backgrounds: BACKGROUND_STYLES, backgroundMaps: BACKGROUND_MAPS }
 });
 
@@ -66,7 +67,7 @@ function migrate(settings) {
   addCustomPositionColours(settings);
   if (isAplite()) {
     Object.keys(DEFAULT_POSITIONS).forEach(function(key) {
-      if (/^(st|tz|p[1-5])$/.test(settings[key])) { settings[key] = DEFAULT_POSITIONS[key]; }
+      if (/^(st|tz|p[1-5]|we|wi|wt|fi|hl|fc|sn|ss|mo)$/.test(settings[key])) { settings[key] = DEFAULT_POSITIONS[key]; }
     });
   }
   return settings;
@@ -98,6 +99,7 @@ function isAplite() { return watchSettings.platform() === 'aplite'; }
 // Each watch's settings, kept apart on the phone
 var watchSettings = require('./watch_settings')(clay, {
   prefix: 'monologue-watch-settings:',
+  sharedKeys: ['WeatherProv', 'WeatherUnit', 'LocationQuery', 'Lat', 'Long', 'APIKEY_User'],   // the same on every watch
   firstTimeDrop: ['CustomColourMemory', 'PicColorMemory'],
   migrate: migrate
 });
@@ -130,9 +132,10 @@ var themes = require('./colour_themes')({
 });
 
 // Settings only the phone uses, and ones each kind of watch has no use for
-var PHONE_ONLY_KEYS = themes.phoneOnlyKeys().concat(['PreviewPlatformOverride', 'PicColorMemory', 'TimeZone'],
+var PHONE_ONLY_KEYS = themes.phoneOnlyKeys().concat(['PreviewPlatformOverride', 'PicColorMemory', 'TimeZone',
+  'WeatherProv', 'WeatherUnit', 'LocationQuery', 'Lat', 'Long', 'APIKEY_User', 'RefreshWeatherOnLaunch'],
   POSITION_COLOURS.map(function(n) { return 'Custom' + n; }));
-var NOT_APLITE_KEYS = ['TZLabel', 'TZShowAMPM', 'StepSeparator'];
+var NOT_APLITE_KEYS = ['TZLabel', 'TZShowAMPM', 'StepSeparator', 'UpSlider', 'ShakeToRefreshWeather'];
 var COLOUR_KEYS = ['ShadowOn', 'BackgroundColor1', 'MinuteHandShadowColor', 'MajorTickColor', 'MinorTickColor',
                    'HourDigitsColor', 'MinutesHandColor', 'DateColor', 'BatteryLineColor', 'BTQTColor', 'BackgroundStyle',
                    'PicColor1', 'PicColor2', 'PicColor3', 'PicColor4'];
@@ -194,6 +197,55 @@ function updateReadings() {
   readings.update(settings, shownNow(settings));
 }
 
+// ---- Weather --------------------------------------------------------------------------------------
+
+// Sent when the watch asks, after saving, and as the face opens if the last is old. With only sunrise,
+// sunset or the moon showing, no weather is fetched: the phone works those out by itself.
+var SUN_KEYS = { Sunrise: 'sunrise', Sunset: 'sunset', MoonPhase: 'moonPhase' };
+var WEATHER_KEYS = { WeatherTemp: 'temp', WeatherIcon: 'icon', WeatherForecastIcon: 'forecastIcon',
+                     WeatherHighLow: function(r) { return r.high + '\u00b0 / ' + r.low + '\u00b0'; } };
+function shows(codes) {
+  return shownNow(watchSettings.current()).some(function(code) { return codes.indexOf(code) >= 0; });
+}
+function showsWeather() { return shows(['we', 'wi', 'wt', 'fi', 'hl', 'fc']); }
+function showsSun() { return shows(['sn', 'ss', 'mo']); }
+function weatherSentKey() { return 'monologue-weather-sent:' + watchSettings.watchId(); }
+
+function fetchWeather() {
+  var settings = {}, saved = watchSettings.current() || {};
+  Object.keys(saved).forEach(function(k) { settings[k] = saved[k]; });
+  settings.UseWeather = showsWeather();
+  return weather.get(settings);
+}
+function sendWeatherResult(r) {
+  var msg = {};
+  if (r.lat !== null) { weather.toMessage(r, SUN_KEYS, messageKeys, msg); }   // (null: no location, so nothing at all)
+  if (r.ok) { weather.toMessage(r, WEATHER_KEYS, messageKeys, msg); } else { msg[messageKeys.WeatherRefreshing] = 0; }
+  var complete = r.ok || (r.lat !== null && !showsWeather());
+  messages.send(msg, function(ok) {
+    if (ok && complete) { localStorage.setItem(weatherSentKey(), String(Date.now())); }
+  });
+}
+function sendWeather() {
+  var wanted = showsWeather();
+  if (!wanted && !showsSun()) { return; }
+  var fetch = function() {
+    fetchWeather().then(function(r) {
+      sendWeatherResult(r);
+      if (!r.ok && (wanted || r.lat === null)) { weather.retrySoon(fetchWeather, sendWeatherResult); }
+    });
+  };
+  if (!wanted) { fetch(); return; }
+  var msg = {};
+  msg[messageKeys.WeatherRefreshing] = 1;   // the watch shows its refreshing icon
+  messages.send(msg, fetch);                // (first, so it can't arrive after the weather)
+}
+function sendWeatherIfDue() {
+  var settings = watchSettings.current() || {};
+  var minutes = (Date.now() - Number(localStorage.getItem(weatherSentKey()) || 0)) / 60000;
+  if (settings.RefreshWeatherOnLaunch || minutes < 0 || minutes >= (Number(settings.UpSlider) || 30)) { sendWeather(); }
+}
+
 // ---- Events ---------------------------------------------------------------------------------------
 
 Pebble.addEventListener('showConfiguration', function() {
@@ -241,12 +293,16 @@ Pebble.addEventListener('webviewclosed', function(e) {
   if (!e || !e.response) { return; }   // closed without saving
   sendSettings(watchSettings.afterSave(e.response));
   updateReadings();
+  sendWeather();   // (the place or the units may be new)
 });
 
 Pebble.addEventListener('ready', function() {
   sendWhatChanged();
   updateReadings();   // (after the settings, which the watch may need first)
+  sendWeatherIfDue();
 });
+
+Pebble.addEventListener('appmessage', sendWeather);   // (all the watch ever asks for)
 
 function sendWhatChanged() {
   if (sendCopyOnce()) { return; }

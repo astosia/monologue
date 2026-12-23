@@ -269,6 +269,15 @@ module.exports = function(minified) {
         });
     });
 
+    // and the weather icons (tools/weather_icons.py)
+    var WEATHER_ICONS = (config.meta && config.meta.userData && config.meta.userData.icons) || {};
+    Object.keys(WEATHER_ICONS).forEach(function(name) {
+        var glyphs = (PEBBLE_FONTS[name] || {}).glyphs, set = WEATHER_ICONS[name];
+        if (glyphs) Object.keys(set.letters).forEach(function(c) {
+            glyphs[c] = { d: set.outlines[set.letters[c][1]], adv: set.letters[c][2] };
+        });
+    });
+
     // Text as graphics_draw_text draws it: the watch's glyph bitmaps, the line's top at the box's
     // top, centred or right-aligned by whole pixels (as text_layout.c's prv_line_justify does).
     // Characters past the box's width aren't drawn: the watch wraps them onto a line the box has
@@ -766,13 +775,15 @@ module.exports = function(minified) {
     OWN_COLOURS.concat("Line").forEach(function(name) { OWN_COLOUR_KEYS.push("OwnColour" + name, "Colour" + name); });
     var X = 0, DIGITS_Y = 1, AMPM_Y = 2, BATTERY_Y = 3, BATTERY_ALONE_Y = 4, LINE_Y = 5, LOGO_Y = 6, WEEKDAY_X = 7, DAY_X = 8, DATE_Y = 9;
     var BITMAP_CAP_MIDDLE = { C: [31, 13, 11, 10], J: [29, 12, 11, 10] };   // half pixels
+    var ICON_MIDDLE = 16;                                                   // (the weather icons')
     var CAP_HEIGHT = { C: 806 / 1152, J: 904 / 1152 };                      // of the em, as in the .ffont files
     var FIX = 16;
     var idiv = function(a, b) { var q = a / b; return q < 0 ? Math.ceil(q) : Math.floor(q); };   // C's division
 
     // What the preview shows: 9:50 (a single-figure hour, so the leading zero settings show),
     // Wednesday 30 September (week 40), 80% battery, both icons
-    var SAMPLE = { hour: 9, minute: 50, weekday: 3, month: 8, day: 30, week: 40, battery: 80, ampm: "AM", steps: 6432 };
+    var SAMPLE = { hour: 9, minute: 50, weekday: 3, month: 8, day: 30, week: 40, battery: 80, ampm: "AM", steps: 6432,
+                   sunrise: 7 * 60 + 2, sunset: 18 * 60 + 41 };   // (weather: weatherText)
     var APP_TEXTS = (config.meta && config.meta.userData && config.meta.userData.appTexts) || [];   // as the watch last got them
     // weekday.c's and month.c's names (date_names.json, through index.js), by language
     var DATE_NAMES = (config.meta && config.meta.userData && config.meta.userData.dates) || {};
@@ -834,7 +845,7 @@ module.exports = function(minified) {
             major: getBoolVal("showMajorTick", true), minor: getBoolVal("showMinorTick", true),
             minorCount: getIntVal("MinorTickCount", 60),
             battery: getBoolVal("EnableBattery", true),
-            line: getBoolVal("EnableBatteryLine", true),
+            batteryLine: getBoolVal("EnableBatteryLine", true),   // (m.line is each position's line of text)
             icons: getBoolVal("ShowBTQTIcons", true),
             thickness: getIntVal("HandThickness", 2), centre: getIntVal("CentreSize", L.centre),
             inner: getIntVal("InnerCentreSize", L.inner_centre), end: getIntVal("BackSize", 4), endLength: getIntVal("BackLen", L.back_len)
@@ -848,9 +859,11 @@ module.exports = function(minified) {
             return second === "em" || ["hr", "lo", "em"].indexOf(m.shows[i]) >= 0 ? null : second;
         });
         m.secondDate = SLOT_NAMES.map(function(n) { return getIntVal("Date" + n + "2", 0); });
+        m.lineAt = getIntVal("BatteryLineAt", 0);
         m.zone = getVal("TimeZone", "UTC");
         m.zoneLabel = fontText(m.font + (m.bw ? "8" : ""), String(getVal("TZLabel", "")).toUpperCase()).slice(0, 3).trim();
-        m.zoneAmPm = getBoolVal("TZShowAMPM", false);
+        m.zoneAmPm = getBoolVal("TZShowAMPM", false);   // (and after sunrise, sunset and complications' times)
+        m.narrow = [];
         m.stepSeparator = getIntVal("StepSeparator", 0);
         m.sizes = SLOT_NAMES.map(function(n) { return m.scales ? getIntVal("Size" + n, 100) : 100; });
         m.logoText = fontText(m.font + (m.bw ? "8" : ""), String(getVal("LogoText", "monologue"))).slice(0, 17) || "monologue";
@@ -907,7 +920,7 @@ module.exports = function(minified) {
     };
     var batteryLogoExtent = function(m, slot, l) {   // prv_battery_logo_extent
         var capPct = m.font === "J" ? 78 : 70, middle, half;
-        var value = showsBattery(m, slot) && m.battery, line = showsBattery(m, slot) && m.line;
+        var value = showsBattery(m, slot) && m.battery, line = showsBattery(m, slot) && m.batteryLine;
         var e = { top: (l[LINE_Y] + 1) * FIX, bottom: (l[LINE_Y] + 1) * FIX };
         if (value) {
             middle = capMiddle(m, ROLE.battery, line ? l[BATTERY_Y] : l[BATTERY_ALONE_Y], false);
@@ -924,11 +937,22 @@ module.exports = function(minified) {
         }
         return e;
     };
+    // Bitmap fonts: weather icons are in one of their own (prv_next_piece, prv_piece_width)
+    var pieces = function(text) {
+        var out = text.match(/[\uf000-\uf0ff]|[^\uf000-\uf0ff]+/g) || [];
+        return out.map(function(t, i) { return { text: t, icon: hasIcon(t), last: i === out.length - 1 }; });
+    };
+    var pieceWidth = function(m, role, p) {
+        var font = PEBBLE_FONTS[p.icon ? "W13" : m.font + m.L.text[role]], w = 0;
+        for (var i = 0; i < p.text.length; i++) { var g = font && font.glyphs[p.text[i]]; if (g) w += g[4]; }
+        return w + (p.icon && !p.last ? 2 : 0);
+    };
     // Widths as the position is drawn: bitmap fonts at 100% on black & white watches (prv_width)
     var drawnWidth = function(m, slot, role, text) {
         if (!m.bw || m.sizes[slot] !== 100) return textWidth(m, role, text);
         var font = PEBBLE_FONTS[m.font + m.L.text[role]], w = 0;
-        for (var i = 0; i < text.length; i++) { var g = font && font.glyphs[text[i]]; if (g) w += g[4]; }
+        if (hasIcon(text)) pieces(text).forEach(function(p) { w += pieceWidth(m, role, p); });
+        else for (var i = 0; i < text.length; i++) { var g = font && font.glyphs[text[i]]; if (g) w += g[4]; }
         return w * FIX;
     };
     var widestDate = function(m, slot, role) {
@@ -951,13 +975,19 @@ module.exports = function(minified) {
             m.dateRole[slot] = ROLE.logo;
             width = idiv(widestDate(m, slot, ROLE.logo), FIX) + 1;
         }
+        if (addedLine(m, slot)) width = Math.max(width, m.L.battery_line);
         var fromMiddle = slot === 1 ? l[X] - half : half - l[X], halfWidth = idiv(width, 2);
         if (fromMiddle - halfWidth < inner) fromMiddle = inner + halfWidth;
         if (fromMiddle + halfWidth > outer) fromMiddle = outer - halfWidth;
         l[X] = slot === 1 ? half + fromMiddle : half - fromMiddle;
     };
     // ---- Steps, the second time zone, the Pebble app's complications: a line of text each
-    var isLine = function(shows) { return /^(st|tz|p[1-5])$/.test(shows); };
+    var isLine = function(shows) { return /^(st|tz|p[1-5]|we|wi|wt|fi|hl|fc|sn|ss|mo)$/.test(shows); };
+    var iconStep = function(m, role, above, below) {   // prv_icon_step
+        return idiv(m.L.text[role] * (above ? 4 : 2), 5) + idiv(m.L.text[role] * (below ? 4 : 2), 5) + 4;
+    };
+    var hasIcon = function(text) { return /[\uf000-\uf0ff]/.test(text); };
+    var isWeather = function(shows) { return /^(we|wi|wt|fi|hl|fc)$/.test(shows); };
     var clockText = function(m, hour, minute, amPm) {   // prv_clock_text
         var h = m.is24h ? hour : hour % 12 || 12;
         return (m.zero && h < 10 ? "0" : "") + h + ":" + (minute < 10 ? "0" : "") + minute +
@@ -984,7 +1014,18 @@ module.exports = function(minified) {
         });
         return out.trim();
     };
-    var lineText = function(m, shows, widest) {   // prv_line_text
+    var weatherText = function(m, slot, shows) {   // prv_weather_text, with sample weather
+        var f = getBoolVal("WeatherUnit", false), side = slot === 1 || slot === 3;
+        var highLow = f ? "61\u00b0 / 48\u00b0" : "16\u00b0 / 9\u00b0";
+        if (side) highLow = highLow.replace(/ /g, "");
+        var clock = function(minutes) { return clockText(m, Math.floor(minutes / 60), minutes % 60, m.zoneAmPm && !(shows === "ss" && m.narrow[slot])); };
+        var temp = (f ? "57" : "14") + "\u00b0", gap = side ? " " : "";
+        return { we: "\uf002" + gap + temp, wi: "\uf002", wt: temp, fi: "\uf002", hl: highLow, fc: "\uf002" + (side ? " " : "") + highLow, mo: "\uf09d",
+                 sn: "\uf052" + gap + clock(SAMPLE.sunset),   // (at 9:50 the sun's up)
+                 ss: "\uf051" + clock(SAMPLE.sunrise) + " \uf052" + clock(SAMPLE.sunset) }[shows];
+    };
+    var lineText = function(m, slot, shows, widest) {   // prv_line_text
+        if (weatherText(m, slot, shows)) return weatherText(m, slot, shows);
         if (shows === "st") {
             var steps = widest ? 20000 : SAMPLE.steps, sep = ["", ",", ".", ""][m.stepSeparator];
             if (m.stepSeparator === 0) sep = m.language === "en" ? "," : ".";
@@ -999,7 +1040,7 @@ module.exports = function(minified) {
         if (!text) return "APP " + shows[1];   // (not known until the watch has shown it)
         if (text.charCodeAt(0) !== 1) return fontText(m.font + (m.bw ? "8" : ""), text);
         var when = new Date(parseInt(text.slice(1), 10) * 1000);
-        if (Math.abs(when - Date.now()) < 86400000) return clockText(m, when.getHours(), when.getMinutes(), false);
+        if (Math.abs(when - Date.now()) < 86400000) return clockText(m, when.getHours(), when.getMinutes(), m.zoneAmPm);
         return dateText(m, 2, true, when.getDay(), when.getMonth(), when.getDate(), 0);
     };
     var splitLine = function(text, nth) {   // prv_split_line: [text] or [first part, second part]
@@ -1022,9 +1063,14 @@ module.exports = function(minified) {
         parts.forEach(function(p) { wide = Math.max(wide, drawnWidth(m, slot, role, p)); });
         line.role = role;
         line.split = split;
-        line.step = parts.length > 1 ? m.L.text[role] + 1 : 0;
+        var icon = hasIcon(text);
+        line.step = parts.length < 2 ? 0 : icon ? iconStep(m, role, hasIcon(parts[0]), hasIcon(parts[1])) : m.L.text[role] + 1;
+        // an icon alone above its text sits a little further off, or closer for the small sunrise and sunset ones
+        if (parts.length > 1 && /^[\uf000-\uf0ff]$/.test(parts[0]) && !hasIcon(parts[1])) line.step += /[\uf051\uf052]/.test(parts[0]) ? -2 : 2;
         var y = idiv(capMiddle(m, role, l[DATE_Y], false), FIX);
-        var half = idiv(idiv(m.L.text[role] * 4, 5) + line.step, 2) + 1;
+        // (under an icon on its own, only the text's row is wide enough to matter)
+        var under = parts.length > 1 && /^[\uf000-\uf0ff]$/.test(parts[0]) && !hasIcon(parts[1]);
+        var half = idiv(idiv(m.L.text[role] * (under ? 4 : icon ? 8 : 4), 5) + line.step, 2) + 1;
         var reach = lineReach(m, slot, y, half), middle = m.w / 2, width = idiv(wide, FIX) + 1, wholeWidth = width;
         if (slot === 0 || slot === 2) {
             line.room = 2 * reach;
@@ -1032,6 +1078,7 @@ module.exports = function(minified) {
         } else {
             var inner = m.centre + 3, usual = Math.abs(m.L.slot[slot][X] - middle);
             line.room = reach - inner;
+            if (addedLine(m, slot)) width = Math.max(width, m.L.battery_line);
             width = Math.min(width, line.room);
             if (usual - idiv(width, 2) < inner) usual = inner + idiv(width, 2);
             if (usual + idiv(width, 2) > reach) usual = reach - idiv(width, 2);
@@ -1040,8 +1087,9 @@ module.exports = function(minified) {
         line.pct = wholeWidth <= line.room ? 100 : line.room > 0 ? idiv(line.room * 100, wholeWidth) : 0;
         return line.pct;
     };
-    var placeLine = function(m, slot, l) {   // prv_place_line
-        var line = m.line[slot] = {}, text = lineText(m, m.shows[slot], true);
+    var canNarrow = function(m, slot, shows) { return shows === "ss" && m.zoneAmPm && !m.is24h && !m.narrow[slot]; };
+    var placeLine = function(m, slot, l) {   // prv_place_line (the sample high and low always fits, so only sunrise and sunset can need m.narrow)
+        var line = m.line[slot] = {}, text = lineText(m, slot, m.shows[slot], true);
         var spaces = 0, split = 0, best = 20;
         for (var i = 0; i < text.length; i++) {
             if (text[i] !== " ") continue;
@@ -1050,12 +1098,26 @@ module.exports = function(minified) {
             if (longer < best) { best = longer; split = spaces; }
         }
         if (split && m.shows[slot] === "tz" && m.zoneLabel) split = 1;
+        if (isWeather(m.shows[slot]) && text.indexOf(" / ") >= 0) split = 0;
+        // on the left and right an icon always goes above what follows it
+        var above = (slot === 1 || slot === 3) && /^[\uf000-\uf0ff] /.test(text) && m.shows[slot] !== "ss";
+        if (above) split = 1;
         for (var role = ROLE.date; role <= ROLE.logo; role++) {
-            if (tryLine(m, slot, l, text, role, 0) === 100) return;
+            if (!above && tryLine(m, slot, l, text, role, 0) === 100) return;
             if (split && tryLine(m, slot, l, text, role, split) === 100) return;
+        }
+        if (above) {
+            tryLine(m, slot, l, text, ROLE.logo, 1);
+            line.pct = Math.max(line.pct, m.bw ? 100 : 85);
+            return;
         }
         var one = tryLine(m, slot, l, text, ROLE.logo, 0);
         if (split && tryLine(m, slot, l, text, ROLE.logo, split) < one) tryLine(m, slot, l, text, ROLE.logo, 0);
+        if (line.pct < (m.bw ? 100 : 85) && canNarrow(m, slot, m.shows[slot])) {
+            m.narrow[slot] = true;
+            placeLine(m, slot, l);
+            return;
+        }
         line.pct = Math.max(line.pct, m.bw ? 100 : 85);
     };
     var cutText = function(m, slot, role, room, text) {   // prv_cut_text
@@ -1065,7 +1127,13 @@ module.exports = function(minified) {
 
     // A position with a second line (prv_pair_text, prv_pair_width, prv_place_pair)
     var pairShows = function(m, slot, line) { return line ? m.second[slot] : m.shows[slot]; };
-    var pairStep = function(m) { return m.L.text[ROLE.date] + 3; };
+    var pairIcon = function(m, slot, line) { return hasIcon(pairText(m, slot, line, -1)); };
+    var pairHalf = function(m, slot, line) { return idiv(m.L.text[ROLE.date] * (pairIcon(m, slot, line) ? 4 : 2), 5); };
+    var pairStep = function(m, slot) {
+        if (addedLine(m, slot)) return pairHalf(m, slot, 0) + pairHalf(m, slot, 1) + 2 + 2 * lineClear(m);
+        var above = pairIcon(m, slot, 0), below = pairIcon(m, slot, 1);
+        return above || below ? iconStep(m, ROLE.date, above, below) : m.L.text[ROLE.date] + 3;
+    };
     var pairText = function(m, slot, line, sample) {   // sample: 0 - 11 for a widest one, or -1
         var shows = pairShows(m, slot, line), widest = sample >= 0;
         if (shows === "dt") {
@@ -1075,7 +1143,7 @@ module.exports = function(minified) {
         if (shows === "ba") return (widest ? 100 : SAMPLE.battery) + "%";
         if (shows === "ap") return m.is24h ? "" : SAMPLE.ampm;
         if (shows === "lg") return m.logoText;
-        return lineText(m, shows, widest);
+        return lineText(m, slot, shows, widest);
     };
     var pairWidth = function(m, slot, line, role) {
         var widest = 0;
@@ -1084,20 +1152,69 @@ module.exports = function(minified) {
     };
     var placePair = function(m, slot, l) {
         l[X] = m.w / 2;
+        if (slot === 2 && m.icons && m.L.icon_alone_x) {   // clear of the icons above it
+            var top = idiv(capMiddle(m, ROLE.date, l[DATE_Y] - idiv(pairStep(m, slot), 2), false), FIX) -
+                      pairHalf(m, slot, 0) - 1;
+            if (top < m.L.bt_y + 17) l[DATE_Y] += m.L.bt_y + 17 - top;
+        }
+        l[LINE_Y] = idiv(capMiddle(m, ROLE.date, l[DATE_Y] - idiv(pairStep(m, slot), 2), false), FIX) + pairHalf(m, slot, 0) + lineClear(m);
+        var again = false;
         m.pair[slot] = [0, 1].map(function(i) {
-            var line = { y: l[DATE_Y] - idiv(pairStep(m), 2) + i * pairStep(m), role: pairShows(m, slot, i) === "lg" ? ROLE.logo : ROLE.date };
+            var line = { y: l[DATE_Y] - idiv(pairStep(m, slot), 2) + i * pairStep(m, slot), role: pairShows(m, slot, i) === "lg" ? ROLE.logo : ROLE.date };
             for (;;) {
-                var middle = idiv(capMiddle(m, line.role, line.y, false), FIX), half = idiv(m.L.text[line.role] * 2, 5) + 1;
+                var middle = idiv(capMiddle(m, line.role, line.y, false), FIX), half = idiv(m.L.text[line.role] * (pairIcon(m, slot, i) ? 4 : 2), 5) + 1;
                 line.room = 2 * lineReach(m, slot, middle, half);
                 var width = idiv(pairWidth(m, slot, i, line.role), FIX) + 1;
                 var pct = width <= line.room ? 100 : idiv(line.room * 100, width);
+                if (pct < 85 && line.role === ROLE.logo && canNarrow(m, slot, pairShows(m, slot, i))) again = true;
                 line.pct = Math.max(pct, 85);
                 if (pct === 100 || line.role === ROLE.logo) return line;
                 line.role = ROLE.logo;
             }
         });
+        if (again) {
+            m.narrow[slot] = true;
+            placePair(m, slot, l);
+        }
     };
 
+    // The battery line added to the top or bottom position (prv_added_line, prv_text_bottom, prv_place_added_line)
+    var lineClear = function(m) { return m.w >= 200 ? 4 : 3; };
+    var addedLine = function(m, slot) {
+        if (m.lineAt !== [1, 3, 2, 4][slot]) return false;
+        var shows = m.shows[slot];
+        if (shows === "hr" && (slot === 1 || slot === 3)) return false;
+        return !!m.second[slot] || (shows !== "em" && shows !== "lo" && !(shows === "ba" && m.batteryLine));
+    };
+    var sideLine = function(m, slot) { return (slot === 1 || slot === 3) && (addedLine(m, slot) || (m.shows[slot] === "ba" && m.batteryLine)); };
+    var placeSideLine = function(m, slot, l) {   // prv_place_side_line
+        var line = m.line[slot], clear = lineClear(m), move;
+        l[LINE_Y] = m.L.slot[slot][LINE_Y];
+        if (line && line.split) {
+            var half = splitLine(lineText(m, slot, m.shows[slot], true), line.split).map(function(t) { return idiv(m.L.text[line.role] * (hasIcon(t) ? 4 : 2), 5); });
+            line.step = half[0] + half[1] + 2 + 2 * clear;
+            move = l[LINE_Y] - clear - half[0] + idiv(line.step, 2) - idiv(capMiddle(m, line.role, l[DATE_Y], false), FIX);
+        } else move = l[LINE_Y] - clear - idiv(textBottom(m, slot, l), FIX);
+        if (m.shows[slot] === "dt" && !m.dates[slot]) {
+            var left = dateX(m, l, false) - idiv(idiv(drawnWidth(m, slot, ROLE.date, m.names.weekdays[SAMPLE.weekday]), FIX), 2);
+            var right = dateX(m, l, true) + idiv(idiv(drawnWidth(m, slot, ROLE.date, "30"), FIX), 2), across = l[X] - idiv(left + right, 2);
+            l[WEEKDAY_X] += across;
+            l[DAY_X] += across;
+        }
+        [AMPM_Y, BATTERY_ALONE_Y, LOGO_Y, DATE_Y].forEach(function(y) { l[y] += move; });
+    };
+    var textBottom = function(m, slot, l) {
+        var shows = m.shows[slot], em = function(role) { return m.L.text[role] * FIX; };
+        if (showsBattery(m, slot) || showsLogo(m, slot)) return batteryLogoExtent(m, slot, l).bottom;
+        if (isLine(shows)) {
+            var line = m.line[slot];
+            return capMiddle(m, line.role, l[DATE_Y], false) + idiv(line.step * FIX, 2) +
+                   idiv(em(line.role) * (hasIcon(lineText(m, slot, shows, true)) && !line.split ? 77 : 38), 100);
+        }
+        if (shows === "dt") return capMiddle(m, m.dateRole[slot], l[DATE_Y], false) + idiv(em(m.dateRole[slot]) * 38, 100);
+        var role = shows === "hr" ? ROLE.digits : ROLE.battery;
+        return capMiddle(m, role, l[shows === "hr" ? DIGITS_Y : AMPM_Y], true) + idiv(em(role) * 38, 100);
+    };
     // A battery or logo on its own goes to the middle of its position (prv_place_slot)
     var placeSlots = function(m) {
         m.dateRole = [];
@@ -1105,27 +1222,53 @@ module.exports = function(minified) {
         m.line = [];
         m.pair = [];
         m.slot = m.L.slot.map(function(fixed, slot) {
-            var l = fixed.slice();
-            if (m.second[slot]) { placePair(m, slot, l); return l; }
-            if (isLine(m.shows[slot])) { placeLine(m, slot, l); return l; }
-            if (m.shows[slot] === "dt") { placeDate(m, slot, l); return l; }
-            if (showsBattery(m, slot) === showsLogo(m, slot)) return l;
-            var e = batteryLogoExtent(m, slot, l);
-            var move = capMiddle(m, ROLE.battery, l[AMPM_Y], true) - idiv(e.top + e.bottom, 2);
-            var px = idiv(move + (move < 0 ? -FIX / 2 : FIX / 2), FIX);
-            [BATTERY_Y, BATTERY_ALONE_Y, LINE_Y, LOGO_Y].forEach(function(y) { l[y] += px; });
-            if (m.w === 144 && showsLogo(m, slot)) l[X] += slot === 1 ? 2 : slot === 3 ? -2 : 0;
+            var l = placeText(m, fixed, slot);
+            if (addedLine(m, slot) && sideLine(m, slot)) placeSideLine(m, slot, l);
+            else if (addedLine(m, slot) && !m.second[slot]) {
+                l[LINE_Y] = Math.min(idiv(textBottom(m, slot, l), FIX) + lineClear(m), slot === 0 ? m.h / 2 - m.centre - 4 : m.h - 16 - 5);
+            }
             return l;
         });
     };
-    var slotBox = function(m, slot) {
+    var placeText = function(m, fixed, slot) {
+        var l = fixed.slice();
+        if (m.second[slot]) { placePair(m, slot, l); return l; }
+        if (isLine(m.shows[slot])) { placeLine(m, slot, l); return l; }
+        if (m.shows[slot] === "dt") { placeDate(m, slot, l); return l; }
+        if (showsBattery(m, slot) === showsLogo(m, slot)) return l;
+        if (showsBattery(m, slot) && m.batteryLine && sideLine(m, slot)) return l;
+        var e = batteryLogoExtent(m, slot, l);
+        var move = capMiddle(m, ROLE.battery, l[AMPM_Y], true) - idiv(e.top + e.bottom, 2);
+        var px = idiv(move + (move < 0 ? -FIX / 2 : FIX / 2), FIX);
+        [BATTERY_Y, BATTERY_ALONE_Y, LINE_Y, LOGO_Y].forEach(function(y) { l[y] += px; });
+        if (m.w === 144 && showsLogo(m, slot) && !sideLine(m, slot)) l[X] += slot === 1 ? 2 : slot === 3 ? -2 : 0;
+        return l;
+    };
+    var lineHeight = function(m, role, icon) { return icon ? idiv(m.L.text[role] * FIX * 8, 5) : capHeight(m, role); };
+    var slotBox = function(m, slot) {   // prv_slot_box
+        var box = textBox(m, slot);
+        if (box && sideLine(m, slot)) {
+            var top = box.cy - box.top, bottom = box.cy + box.bottom;
+            box.cy = (m.slot[slot][LINE_Y] + 1) * FIX;
+            box.top = Math.max(FIX, box.cy - top);
+            box.bottom = Math.max(FIX, bottom - box.cy);
+            box.left = box.right = Math.max(box.left, idiv(m.L.battery_line * FIX, 2));
+        } else if (box && addedLine(m, slot) && !m.second[slot]) {
+            box.left = box.right = Math.max(box.left, idiv(m.L.battery_line * FIX, 2));
+            box.bottom = Math.max(box.bottom, (m.slot[slot][LINE_Y] + 2) * FIX - box.cy);
+        }
+        return box;
+    };
+    var textBox = function(m, slot) {
         var l = m.slot[slot], shows = m.shows[slot], box = { cx: l[X] * FIX };
         if (m.second[slot]) {
             var both = 0;
             m.pair[slot].forEach(function(line, i) { both = Math.max(both, idiv(pairWidth(m, slot, i, line.role) * line.pct, 100)); });
-            box.cy = capMiddle(m, ROLE.date, l[DATE_Y] - idiv(pairStep(m), 2), false) + idiv(pairStep(m) * FIX, 2);
+            var step = pairStep(m, slot), icon = pairIcon(m, slot, 0) || pairIcon(m, slot, 1);
+            box.cy = capMiddle(m, ROLE.date, l[DATE_Y] - idiv(step, 2), false) + idiv(step * FIX, 2);
+            if (addedLine(m, slot)) both = Math.max(both, m.L.battery_line * FIX);
             box.left = box.right = idiv(Math.min(both, m.w * FIX), 2);
-            box.top = box.bottom = idiv(capHeight(m, ROLE.date) + pairStep(m) * FIX, 2);
+            box.top = box.bottom = idiv(lineHeight(m, ROLE.date, icon) + step * FIX, 2);
             return box;
         }
         if (shows === "hr" || shows === "ap") {
@@ -1154,16 +1297,16 @@ module.exports = function(minified) {
         }
         if (isLine(shows)) {
             var line = m.line[slot], wide = 0;
-            splitLine(lineText(m, m.shows[slot], true), line.split).forEach(function(t) { wide = Math.max(wide, textWidth(m, line.role, t)); });
+            splitLine(lineText(m, slot, m.shows[slot], true), line.split).forEach(function(t) { wide = Math.max(wide, textWidth(m, line.role, t)); });
             wide = Math.min(wide, idiv(line.room * FIX * 100, line.pct));
             box.cy = capMiddle(m, line.role, l[DATE_Y], false);
             box.left = box.right = idiv(wide, 2);
-            box.top = box.bottom = idiv(capHeight(m, line.role) + line.step * FIX, 2);
+            box.top = box.bottom = idiv(lineHeight(m, line.role, hasIcon(lineText(m, slot, shows, true))) + line.step * FIX, 2);
             return box;
         }
         var battery = showsBattery(m, slot), logo = showsLogo(m, slot);
         if (battery || logo) {
-            var width = battery && m.line ? m.L.battery_line * FIX : 0;
+            var width = battery && m.batteryLine ? m.L.battery_line * FIX : 0;
             if (battery && m.battery) width = Math.max(width, textWidth(m, ROLE.battery, "100"));
             if (logo) wrapLogo(m).forEach(function(t) { width = Math.max(width, textWidth(m, ROLE.logo, t)); });
             box.cy = battery && logo ? (l[LINE_Y] + 1) * FIX : capMiddle(m, ROLE.battery, l[AMPM_Y], true);
@@ -1283,6 +1426,15 @@ module.exports = function(minified) {
     var drawText = function(ctx, m, slot, fit, box, role, text, x, y, fromMiddle, colour, linePct) {
         if (m.bw && m.sizes[slot] === 100) {   // bitmap fonts
             var middles = BITMAP_CAP_MIDDLE;
+            if (hasIcon(text)) {
+                var at = x - idiv(idiv(drawnWidth(m, slot, role, text), FIX), 2);
+                pieces(text).forEach(function(p) {
+                    var top = p.icon ? ICON_MIDDLE : middles[m.font][role];
+                    pebbleText(ctx, p.text, p.icon ? "W13" : m.font + m.L.text[role], { x: at, y: y + idiv(middles.C[role] - top, 2), w: 144, h: 40 }, colour, "left");
+                    at += pieceWidth(m, role, p);
+                });
+                return;
+            }
             var width = role === ROLE.logo && showsLogo(m, slot) ? logoWidth(m, slot, text) : 120;
             pebbleText(ctx, text, m.font + m.L.text[role],
                        { x: x - width / 2, y: y + idiv(middles.C[role] - middles[m.font][role], 2), w: width, h: 40 }, colour, "center");
@@ -1291,6 +1443,8 @@ module.exports = function(minified) {
         var px = m.L.text[role] * fit.pct / 100 * (linePct || 100) / 100;
         var dx = x * FIX - box.cx, dy = capMiddle(m, role, y, fromMiddle) - box.cy;
         var middleX = (box.cx + fit.dx * FIX + idiv(dx * fit.pct, 100)) / FIX, middleY = (box.cy + fit.dy * FIX + idiv(dy * fit.pct, 100)) / FIX;
+        // (no space after an icon that ends the line; a moon has none)
+        if (/[\uf000-\uf0ff]$/.test(text) && !/[\uf095-\uf0b0]$/.test(text)) middleX += px * 0.157;
         fctxText(ctx, text, m.font, middleX, middleY + CAP_HEIGHT[m.font] * px / 2, px, colour, "center", "baseline");
     };
     // graphics_draw_text's own wrapping, for the bitmap logo: as many words as fit on each line
@@ -1317,6 +1471,14 @@ module.exports = function(minified) {
         if (!box) return;
         var fit = fitSlot(m, slot, box);
         var text = function(role, t, x, y, fromMiddle, colour, linePct) { drawText(ctx, m, slot, fit, box, role, t, x, y, fromMiddle, colour, linePct); };
+        var batteryLine = function() {   // prv_draw_battery_line
+            var width = idiv(idiv(SAMPLE.battery * m.L.battery_line, 100) * fit.pct, 100);
+            var lineMiddle = box.cy + idiv(((l[LINE_Y] + 1) * FIX - box.cy) * fit.pct, 100);
+            var lineY = idiv(lineMiddle + FIX / 2, FIX) - 1 + fit.dy;
+            ctx.fillStyle = !m.bw && !isCustomTheme() && getBoolVal("OwnColourLine", false) ? applySunlightCorrection(getColourVal("ColourLine", "#FF5500")) : m.colours.line;
+            ctx.fillRect(l[X] + fit.dx - idiv(width, 2), lineY, width, 2);
+        };
+        if (addedLine(m, slot)) batteryLine();
         if (m.second[slot]) {
             m.pair[slot].forEach(function(line, i) {   // prv_draw_pair
                 var t = cutText(m, slot, line.role, idiv(line.room * 100, line.pct), pairText(m, slot, i, -1));
@@ -1324,7 +1486,7 @@ module.exports = function(minified) {
                 text(line.role, t, l[X], line.y, false, pairShows(m, slot, i) === "ap" ? own.digits : own.text, line.pct);
             });
         } else if (isLine(shows)) {
-            var line = m.line[slot], parts = splitLine(lineText(m, m.shows[slot], false), line.split);
+            var line = m.line[slot], parts = splitLine(lineText(m, slot, m.shows[slot], false), line.split);
             var first = parts.length > 1 ? l[DATE_Y] - idiv(line.step, 2) : l[DATE_Y];
             parts.forEach(function(t, i) { text(line.role, cutText(m, slot, line.role, idiv(line.room * 100, line.pct), t), l[X], first + i * line.step, false, c.text); });
         } else if (shows === "hr") {
@@ -1338,19 +1500,13 @@ module.exports = function(minified) {
             text(ROLE.date, String(SAMPLE.day), dateX(m, l, true), l[DATE_Y], false, c.text);
         } else {
             var battery = showsBattery(m, slot);
-            if (battery && m.battery) text(ROLE.battery, String(SAMPLE.battery), l[X], m.line ? l[BATTERY_Y] : l[BATTERY_ALONE_Y], false, c.text);
+            if (battery && m.battery) text(ROLE.battery, String(SAMPLE.battery), l[X], m.batteryLine ? l[BATTERY_Y] : l[BATTERY_ALONE_Y], false, c.text);
             if (showsLogo(m, slot)) {
                 var lines = wrapLogo(m), step = m.L.text[ROLE.logo] + 2;
                 if (m.bw && m.sizes[slot] === 100) { var b = bitmapLogoLines(m, slot); lines = b.lines; step = b.height; }
                 lines.forEach(function(t, i) { text(ROLE.logo, t, l[X], l[LOGO_Y] + i * step, false, c.text); });
             }
-            if (battery && m.line) {
-                var width = idiv(idiv(SAMPLE.battery * m.L.battery_line, 100) * fit.pct, 100);
-                var lineMiddle = box.cy + idiv(((l[LINE_Y] + 1) * FIX - box.cy) * fit.pct, 100);
-                var lineY = idiv(lineMiddle + FIX / 2, FIX) - 1 + fit.dy;
-                ctx.fillStyle = !m.bw && !isCustomTheme() && getBoolVal("OwnColourLine", false) ? applySunlightCorrection(getColourVal("ColourLine", "#FF5500")) : m.colours.line;
-                ctx.fillRect(l[X] + fit.dx - idiv(width, 2), lineY, width, 2);
-            }
+            if (battery && m.batteryLine) batteryLine();
         }
     };
 
@@ -1412,7 +1568,7 @@ module.exports = function(minified) {
         "DateTop", "DateRight", "DateBottom", "DateLeft", "DateLanguage",
         "AddZero12h", "RemoveZero24h", "EnableBattery", "EnableBatteryLine", "LogoText", "showMajorTick", "showMinorTick", "MinorTickCount",
         "HandThickness", "CentreSize", "InnerCentreSize", "BackSize", "BackLen", "ShowBTQTIcons", "BackgroundStyle",
-        "TimeZone", "TZLabel", "TZShowAMPM", "StepSeparator", "PosTop2", "PosBottom2", "DateTop2", "DateBottom2"].concat(OWN_COLOUR_KEYS, PIC_KEYS, CUSTOM_COLOUR_KEYS);
+        "TimeZone", "TZLabel", "TZShowAMPM", "StepSeparator", "PosTop2", "PosBottom2", "DateTop2", "DateBottom2", "BatteryLineAt", "WeatherUnit"].concat(OWN_COLOUR_KEYS, PIC_KEYS, CUSTOM_COLOUR_KEYS);
     // Text boxes to redraw on as the user types (they only send 'change' on losing focus)
     var PREVIEW_TYPED_KEYS = ["LogoText", "TZLabel"];
 
@@ -1634,7 +1790,7 @@ module.exports = function(minified) {
     // Only the last Save button is kept, at the end of whichever tab is open.
     var TABS = [
         { name: "Layout", heads: ["Style", "Positions"] },
-        { name: "Text", heads: ["Time", "Date", "Battery & Logo"] },
+        { name: "Text", heads: ["Time", "Date", "Battery & Logo", "Weather"] },
         { name: "Dial", heads: ["Tickmarks", "Hand"] },
         { name: "Colours", heads: ["Background", "Colours", "Position Colours", "Custom Colours"] },
         { name: "Alerts", heads: ["Bluetooth & Quiet Time"] }
@@ -1977,8 +2133,7 @@ module.exports = function(minified) {
     // =================================================================
     // FACE: the face's own show/hide rules go here, each run once at build and on 'change'.
     // =================================================================
-    // The second time zone's search box. Shows every zone that has all the words typed, in its name or
-    // its country's; only one picked (or typed in full) is kept.
+    // The second time zone's search shows every zone that has all the words typed, in its name or its country's.
     var TIME_ZONES = (config.meta && config.meta.userData && config.meta.userData.timeZones) || [];
     var plain = function(text) {
         text = String(text).toLowerCase().replace(/_/g, " ");
@@ -1996,53 +2151,121 @@ module.exports = function(minified) {
         });
         return whole.concat(starts, rest);
     };
-    var initTimeZone = function() {
-        var item = config.getItemByMessageKey("TimeZone"), input = inputOf(item);
-        if (!input || !TIME_ZONES.length) return;
-        var kept = item.get();
-        var box = document.createElement("ul");
+    // A text box with a list to pick from under it. find(typed, show) calls show([[label, value]...], what to
+    // say if there are none) with what matches; done(typed, value) gets the value picked, or undefined if the
+    // box was left without picking, and returns the text the box is to keep.
+    var searchBox = function(item, onOpen, find, done) {
+        var input = inputOf(item);
+        if (!input) return;
+        var box = document.createElement("ul"), row = "padding:0.5rem 0.6rem;";
         box.className = "zone-list";
         box.style.cssText = "position:absolute;top:100%;left:0;right:0;z-index:1000;list-style:none;margin:0;padding:0;" +
             "background:#333;color:#fff;border:1px solid #767676;border-radius:0.25rem;max-height:14rem;overflow-y:auto;display:none";
         input.parentNode.style.position = "relative";
         input.parentNode.insertBefore(box, input.nextSibling);
         ["autocapitalize", "autocorrect", "spellcheck"].forEach(function(a) { input.setAttribute(a, a === "spellcheck" ? "false" : "off"); });
-        var keep = function(zone) {
-            kept = zone;
-            item.set(zone);
+        var keep = function(typed, value) {
+            var text = done(typed, value);
+            if (item.get() !== text || input.value !== text) item.set(text);
         };
-        var show = function(typed) {
+        var show = function(found, none) {
+            if (document.activeElement !== input) return;   // (left while a search was still going)
             box.innerHTML = "";
-            var found = findZones(typed);
-            found.forEach(function(zone) {
-                var row = document.createElement("li");
-                row.style.cssText = "padding:0.5rem 0.6rem;cursor:pointer;border-bottom:1px solid #484848";
-                row.textContent = zone[0].replace(/_/g, " ") + (zone[1] ? " (" + zone[1] + ")" : "");
-                row.addEventListener("mousedown", function(e) {   // (before the box loses focus)
+            found.forEach(function(entry) {
+                var li = document.createElement("li");
+                li.style.cssText = row + "cursor:pointer;border-bottom:1px solid #484848";
+                li.textContent = entry[0];
+                li.addEventListener("mousedown", function(e) {   // (before the box loses focus)
                     e.preventDefault();
-                    keep(zone[0]);
+                    keep(entry[0], entry[1]);
                     input.blur();
                 });
-                box.appendChild(row);
+                box.appendChild(li);
             });
-            if (!found.length) {
-                var none = document.createElement("li");
-                none.style.cssText = "padding:0.5rem 0.6rem;color:#aaa";
-                none.textContent = "No time zone matches";
-                box.appendChild(none);
+            if (!found.length && none) {
+                var li = document.createElement("li");
+                li.style.cssText = row + "color:#aaa";
+                li.textContent = none;
+                box.appendChild(li);
             }
             box.scrollTop = 0;
-            box.style.display = "block";
+            box.style.display = found.length || none ? "block" : "none";
         };
         box.addEventListener("click", function(e) { e.preventDefault(); });   // (it's inside the box's label, which would focus it again)
-        input.addEventListener("focus", function() { input.select(); show(""); });
-        input.addEventListener("input", function() { show(input.value); });
+        input.addEventListener("focus", function() { input.select(); if (onOpen) find("", show); });
+        input.addEventListener("input", function() { find(input.value, show); });
         input.addEventListener("blur", function() {
             box.style.display = "none";
-            if (input.value === kept) return;
-            var typed = plain(input.value).trim();
-            var whole = TIME_ZONES.filter(function(zone) { return plain(zone[0]) === typed; })[0];
-            keep(whole ? whole[0] : kept);   // anything else goes back to the last one picked
+            keep(input.value, undefined);
+        });
+    };
+
+    var initTimeZone = function() {
+        var item = config.getItemByMessageKey("TimeZone");
+        if (!item || !TIME_ZONES.length) return;
+        var kept = item.get();
+        searchBox(item, true, function(typed, show) {
+            show(findZones(typed).map(function(zone) {
+                return [zone[0].replace(/_/g, " ") + (zone[1] ? " (" + zone[1] + ")" : ""), zone[0]];
+            }), "No time zone matches");
+        }, function(typed, zone) {
+            // typed in full counts; anything else goes back to the last one picked
+            var whole = zone ? null : TIME_ZONES.filter(function(z) { return plain(z[0]) === plain(typed).trim(); })[0];
+            kept = zone || (whole ? whole[0] : kept);
+            return kept;
+        });
+    };
+
+    // Places for the weather, from Photon (OpenStreetMap), as Tangent. Lat and Long are only ever set by picking
+    // one; leaving the box empty goes back to the phone's location.
+    var initPlaceSearch = function() {
+        var item = config.getItemByMessageKey("LocationQuery");
+        var lat = config.getItemByMessageKey("Lat"), lon = config.getItemByMessageKey("Long");
+        if (!item || !lat || !lon) return;
+        lat.hide();
+        lon.hide();
+        var timer = null, latest = 0, kept = item.get();
+        searchBox(item, false, function(typed, show) {
+            clearTimeout(timer);
+            var mine = ++latest;
+            if (typed.trim().length < 2) { show([]); return; }
+            timer = setTimeout(function() {
+                var xhr = new XMLHttpRequest();
+                var failed = function() { if (mine === latest) show([], "The search didn't work: check the phone's internet"); };
+                xhr.onload = function() {
+                    if (mine !== latest) return;
+                    var found = [], seen = {};
+                    try {
+                        JSON.parse(xhr.responseText).features.forEach(function(f) {
+                            var p = f.properties || {}, at = f.geometry.coordinates;   // (longitude first)
+                            var name = p.name || p.city || p.street;
+                            if (!name) return;
+                            var label = [name, p.county, p.state, p.country].filter(function(part, i, all) {
+                                return part && all.indexOf(part) === i;
+                            }).join(", ");
+                            if (seen[label]) return;
+                            seen[label] = true;
+                            found.push([label, { lat: at[1], lon: at[0] }]);
+                        });
+                    } catch (e) { failed(); return; }
+                    show(found, "No place matches");
+                };
+                xhr.onerror = xhr.ontimeout = failed;
+                xhr.open("GET", "https://photon.komoot.io/api/?limit=8&lang=en&q=" + encodeURIComponent(typed));
+                xhr.timeout = 8000;
+                xhr.send();
+            }, 300);
+        }, function(typed, place) {
+            if (place) {
+                kept = typed;
+                lat.set(String(place.lat));
+                lon.set(String(place.lon));
+            } else if (!typed.trim()) {
+                kept = "";
+                lat.set("");
+                lon.set("");
+            }
+            return kept;
         });
     };
 
@@ -2066,7 +2289,7 @@ module.exports = function(minified) {
         // what steps, the second time zone and the Pebble app's complications need, while a position shows them
         var positions = SLOT_NAMES.map(function(n) { return "Pos" + n; });
         var hasSecond = function(key) { return ["hr", "lo", "em"].indexOf(getVal(key, "em")) < 0; };   // (prv_second_shows)
-        rules.push([positions.concat(["PosTop2", "PosBottom2"]), function() {
+        rules.push([positions.concat(["PosTop2", "PosBottom2", "WeatherProv"]), function() {
             var shown = positions.map(function(key) { return getVal(key, "em"); });
             ["Top", "Bottom"].forEach(function(name) {
                 var second = config.getItemByMessageKey("Pos" + name + "2"), on = hasSecond("Pos" + name);
@@ -2075,17 +2298,31 @@ module.exports = function(minified) {
                 if (on && second) shown.push(second.get());
             });
             var any = function(pattern) { return shown.some(function(s) { return pattern.test(s); }); };
-            ["TimeZone", "TZLabel", "TZShowAMPM"].forEach(function(key) { setVisible(config.getItemByMessageKey(key), any(/^tz$/)); });
+            ["TimeZone", "TZLabel"].forEach(function(key) { setVisible(config.getItemByMessageKey(key), any(/^tz$/)); });
+            setVisible(config.getItemByMessageKey("TZShowAMPM"), any(/^(tz|sn|ss|p[1-5])$/));
             setVisible(config.getItemByMessageKey("StepSeparator"), any(/^st$/));
             setVisible(config.getItemById("APP_HELP"), any(/^p[1-5]$/));
+            var weather = any(/^(we|wi|wt|fi|hl|fc)$/), place = weather || any(/^(sn|ss|mo)$/);
+            setVisible(config.getItemById("WEATHER_NONE"), !place);
+            setVisible(config.getItemByMessageKey("LocationQuery"), place);
+            ["WeatherUnit", "WeatherProv", "UpSlider", "RefreshWeatherOnLaunch", "ShakeToRefreshWeather"].forEach(function(key) {
+                setVisible(config.getItemByMessageKey(key), weather);
+            });
+            setVisible(config.getItemByMessageKey("APIKEY_User"), weather && getVal("WeatherProv", "ds") !== "ds");
         }]);
         // a colour for each position and second line that shows something: with Custom colours just a picker,
         // with a theme a switch, and its picker while it's on
-        rules.push([positions.concat(["PosTop2", "PosBottom2", "EnableBatteryLine", "ThemeSelect"], OWN_COLOUR_KEYS), function() {
+        rules.push([positions.concat(["PosTop2", "PosBottom2", "EnableBatteryLine", "BatteryLineAt", "ThemeSelect"], OWN_COLOUR_KEYS), function() {
             var custom = isCustomTheme();
             ["POSITION_COLOURS_HEADING", "POSITION_COLOURS_HELP"].forEach(function(id) { setVisible(config.getItemById(id), !custom); });
             // the battery line's, while there is one (not with a second line, which takes its place)
-            var line = getBoolVal("EnableBatteryLine", true) && SLOT_NAMES.some(function(name) {
+            // (addedLine: an added one needs a position that shows something and hasn't a line of its own)
+            var room = ["Top", "Bottom", "Right", "Left"].map(function(name, i) {   // (as BatteryLineAt counts them)
+                var shows = getVal("Pos" + name, "em"), two = i < 2 && hasSecond("Pos" + name) && getVal("Pos" + name + "2", "em") !== "em";
+                return two || !((shows === "hr" && i > 1) || shows === "em" || shows === "lo" || (shows === "ba" && getBoolVal("EnableBatteryLine", true)));
+            });
+            setVisible(config.getItemByMessageKey("BatteryLineAt"), room.indexOf(true) >= 0);
+            var line = !!room[getIntVal("BatteryLineAt", 0) - 1] || getBoolVal("EnableBatteryLine", true) && SLOT_NAMES.some(function(name) {
                 var shows = getVal("Pos" + name, "em");
                 return shows === "lo" || (shows === "ba" && getVal("Pos" + name + "2", "em") === "em");
             });
@@ -2112,6 +2349,7 @@ module.exports = function(minified) {
         try { sliderLikeIOS(); } catch (e) { console.log('sliders: ' + e); }
         initFaceRules();
         try { initTimeZone(); } catch (e) { console.log('time zone: ' + e); }
+        try { initPlaceSearch(); } catch (e) { console.log('places: ' + e); }
         try { initBackgrounds(); } catch (e) { console.log('backgrounds: ' + e); }
         THEME_SELECT_KEYS.forEach(function(key) {
             var item = config.getItemByMessageKey(key);

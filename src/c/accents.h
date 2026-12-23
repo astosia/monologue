@@ -1,8 +1,9 @@
 #pragma once
 #include <pebble.h>
 
-// Accented letters for the fctx fonts, added as a font is loaded: only the ones asked for, as all of
-// them would fill the memory. The files are made by tools/add_accents.py.
+// Loads the fctx fonts, which are packed (tools/pack_fonts.py), with only the accented letters and weather
+// icons that are asked for: all of them would fill the memory. Those are in files of their own, made by
+// tools/add_accents.py and tools/weather_icons.py.
 
 #ifndef PBL_PLATFORM_APLITE
 #include "fctx/ffont.h"
@@ -13,6 +14,7 @@
 // there are now.
 int accents_collect(const char *text, uint16_t *codes, int count);
 
-// The font, with those of `codes` it hasn't got and the accents file has. NULL if there's no memory.
-FFont *accents_load_font(uint32_t font_resource, uint32_t accents_resource, const uint16_t *codes, int count);
+// The font, with those of `codes` it hasn't got and one of the `files` has. (Each file's characters come
+// after the one before's.) NULL if there's no memory.
+FFont *accents_load_font(uint32_t font_resource, const uint32_t *files, int file_count, const uint16_t *codes, int count);
 #endif

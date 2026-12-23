@@ -1,7 +1,7 @@
 {
   "name": "monologue",
   "author": "astosia",
-  "version": "3.4.3",
+  "version": "3.8.2",
   "keywords": [
     "pebble",
     "watchface",
@@ -26,13 +26,34 @@
     "manifestVersion": 2,
     "usesPermissions": [
       {
+        "name": "Internet",
+        "parameters": {
+          "domains": [
+            "open-meteo.com",
+            "openweathermap.org"
+          ]
+        },
+        "reason": "To get the weather, if you choose to show it",
+        "required": false
+      },
+      {
+        "name": "Internet",
+        "parameters": {
+          "domains": [
+            "photon.komoot.io"
+          ]
+        },
+        "reason": "To find places when you search for a weather location in settings",
+        "required": false
+      },
+      {
         "name": "Health",
         "reason": "To show your steps, if you choose them for a position",
         "required": false
       },
       {
         "name": "Location",
-        "reason": "To show a Pebble app complication that depends on where you are (e.g. the weather), if you choose one",
+        "reason": "To get the weather, sunrise and sunset where you are, when no location is set in settings, or a Pebble app complication that depends on where you are",
         "required": false
       },
       {
@@ -66,6 +87,7 @@
     },
     "capabilities": [
       "configurable",
+      "location",
       "health"
     ],
     "messageKeys": [
@@ -163,7 +185,25 @@
       "CustomRight",
       "CustomBottom",
       "CustomBottom2",
-      "CustomLeft"
+      "CustomLeft",
+      "WeatherRefreshing",
+      "WeatherTemp",
+      "WeatherHighLow",
+      "WeatherIcon",
+      "WeatherForecastIcon",
+      "Sunrise",
+      "Sunset",
+      "MoonPhase",
+      "WeatherProv",
+      "WeatherUnit",
+      "LocationQuery",
+      "Lat",
+      "Long",
+      "APIKEY_User",
+      "UpSlider",
+      "RefreshWeatherOnLaunch",
+      "ShakeToRefreshWeather",
+      "BatteryLineAt"
     ],
     "resources": {
       "media": [
@@ -267,13 +307,13 @@
         },
         {
           "file": "fonts/dripicons-v2.ttf",
-          "characterRegex": "[z]",
+          "characterRegex": "[z\ue061]",
           "name": "FONT_DRIPICONS_16",
           "targetPlatforms": null,
           "type": "font"
         },
         {
-          "file": "data/Conthrax.ffont",
+          "file": "data/Conthrax.font",
           "name": "FONT_CONTHRAX_FCTX",
           "targetPlatforms": [
             "basalt",
@@ -299,7 +339,7 @@
           "type": "raw"
         },
         {
-          "file": "data/Johnston.ffont",
+          "file": "data/Johnston.font",
           "name": "FONT_JOHNSTON_FCTX",
           "targetPlatforms": [
             "basalt",
@@ -514,6 +554,29 @@
           "type": "raw",
           "targetPlatforms": [
             "gabbro"
+          ]
+        },
+        {
+          "type": "raw",
+          "name": "WEATHER_ICONS",
+          "file": "data/weather-icons.bin",
+          "targetPlatforms": [
+            "basalt",
+            "chalk",
+            "diorite",
+            "emery",
+            "flint",
+            "gabbro"
+          ]
+        },
+        {
+          "type": "font",
+          "name": "FONT_WEATHER_13",
+          "file": "fonts/WeatherIcons-bitmap.ttf",
+          "characterRegex": "[\uf002\uf003\uf005\uf006\uf00a\uf00b\uf00c\uf00d\uf00e\uf010\uf011\uf013\uf014\uf015\uf017\uf018\uf019\uf01a\uf01b\uf01c\uf01d\uf01e\uf025\uf026\uf02a\uf02b\uf02c\uf02d\uf02e\uf03e\uf041\uf04a\uf04c\uf050\uf051\uf052\uf056\uf062\uf072\uf073\uf076\uf07b\uf081\uf082\uf086\uf095\uf096\uf097\uf098\uf099\uf09a\uf09b\uf09c\uf09d\uf09e\uf09f\uf0a0\uf0a1\uf0a2\uf0a3\uf0a4\uf0a5\uf0a6\uf0a7\uf0a8\uf0a9\uf0aa\uf0ab\uf0ac\uf0ad\uf0ae\uf0af\uf0b0\uf0b2\uf0b4\uf0b5\uf0b6\uf0c8\uf803\uf805\uf806\uf80a\uf80b\uf80e\uf810\uf826\uf82a\uf82c\uf82d\uf8b2\uf8b4]",
+          "targetPlatforms": [
+            "diorite",
+            "flint"
           ]
         }
       ]
