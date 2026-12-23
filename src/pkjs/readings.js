@@ -2,13 +2,14 @@
 // offset from UTC, and the five complications picked in the Pebble app (Plugins > Complications).
 // Each is a message of its own, sent when it changes.
 //
-//   var readings = require('./readings')({ messageKeys: ..., messages: ..., characters: { "1": "...", "2": "..." } });
-//   readings.update(settings)   // on 'ready' and after saving: starts what the positions show, stops the rest
+//   var readings = require('./readings')({ messageKeys: ..., messages: ..., fontText: function(text, font) {} });
+//                                                     // (fontText: the text with only what the font can show)
+//   readings.update(settings, ['st', 'tz', 'p1'...])   // on 'ready' and after saving, with what the
+//                               // positions show: starts those, stops the rest
 //   readings.texts()            // the complications as last sent (for the settings preview)
 var plugins = require('./plugins');
 
 var COUNT = 5;                                          // (the Pebble app's list has up to five)
-var POSITIONS = ['PosTop', 'PosRight', 'PosBottom', 'PosLeft'];
 var TEXT_BYTES = 15;                                    // the watch's buffer (Readings in Monologue.h)
 var TZ_UNKNOWN = 99999;
 var TZ_CHECK_MINUTES = 15;                              // clocks going forward or back, there
@@ -58,18 +59,9 @@ module.exports = function(opts) {
     messages.send(msg, function(ok) { if (!ok && sent[key] === value) { delete sent[key]; } });
   }
 
-  // Text the watch's font can show: capitals, accents it hasn't got taken off, anything else left out
   function forWatch(text) {
     if (text.charAt(0) === '\u0001') { return text; }   // a time: the watch writes it
-    var has = opts.characters[font] || '';
-    var out = '';
-    Array.from(text.replace(/€/g, 'EUR ').replace(/[\u2018\u2019]/g, "'").replace(/[\u2013\u2014]/g, '-').toUpperCase()).forEach(function(c) {
-      (has.indexOf(c) >= 0 ? c : messages.plainLetters(c)).split('').forEach(function(p) {
-        if (/\s/.test(p)) { p = ' '; }
-        if (has.indexOf(p) >= 0) { out += p; }
-      });
-    });
-    return messages.watchText(out.trim(), TEXT_BYTES).trim();
+    return messages.watchText(opts.fontText(text.toUpperCase(), font), TEXT_BYTES).trim();
   }
 
   function sendText(n, text) {
@@ -116,8 +108,7 @@ module.exports = function(opts) {
   }
 
   return {
-    update: function(settings, off) {   // off: a watch without them
-      var shows = off ? [] : POSITIONS.map(function(key) { return String((settings || {})[key]); });
+    update: function(settings, shows) {
       font = String((settings || {}).Font || '1');
       updateZone(shows, (settings || {}).TimeZone);
       updateComplications(shows);

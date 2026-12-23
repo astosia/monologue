@@ -9,9 +9,15 @@ var TIME_ZONES = require('./time_zones.json');
 
 var BACKGROUND_STYLES = require('./background_styles.json').styles;
 // The settings page gets the themes and the watch's own fonts (for its preview) with it
+var PREVIEW_FONTS = require('./preview_fonts.json');
+var PREVIEW_ACCENTS = require('./preview_accents.json');   // (tools/add_accents.py)
+// Characters that aren't in a font, spelt out with ones that are
+var SPELT_OUT = { '€': 'EUR ', '\u2018': "'", '\u2019': "'", '\u201C': '"', '\u201D': '"', '\u2013': '-', '\u2014': '-', '\u2026': '...',
+                  'Æ': 'AE', 'æ': 'ae', 'Œ': 'OE', 'œ': 'oe', 'Þ': 'TH', 'þ': 'th', 'ß': 'ss', 'ẞ': 'SS', 'Ŋ': 'N', 'ŋ': 'n' };
+
 var clay = new Clay(clayConfig, customClay, {
   autoHandleEvents: false,
-  userData: { themes: THEMES, fonts: require('./preview_fonts.json'), dates: require('./date_names.json'),
+  userData: { themes: THEMES, fonts: PREVIEW_FONTS, accents: PREVIEW_ACCENTS, speltOut: SPELT_OUT, dates: require('./date_names.json'),
               backgrounds: BACKGROUND_STYLES, backgroundMaps: BACKGROUND_MAPS }
 });
 
@@ -57,12 +63,31 @@ function migrate(settings) {
       }
     });
   }
+  addCustomPositionColours(settings);
   if (isAplite()) {
     Object.keys(DEFAULT_POSITIONS).forEach(function(key) {
       if (/^(st|tz|p[1-5])$/.test(settings[key])) { settings[key] = DEFAULT_POSITIONS[key]; }
     });
   }
   return settings;
+}
+
+// 3.4.3: the custom colours for the time digits and AM/PM, and for the other text, became one for each
+// position. Each starts as the colour it had.
+var POSITION_COLOURS = ['Top', 'Top2', 'Right', 'Bottom', 'Bottom2', 'Left'];
+function addCustomPositionColours(settings) {
+  if (!Object.keys(settings).length) { return; }   // a new install: config.js's defaults
+  // (a watch saved before 3.4.3 may be reading another watch's new colours: go by its own copy)
+  var own = null;
+  try { own = JSON.parse(localStorage.getItem('monologue-watch-settings:' + watchSettings.watchId())); } catch (e) { /* none */ }
+  if ((own || settings).CustomTop !== undefined) { return; }
+  var or = function(key, fallback) { return settings[key] === undefined ? fallback : settings[key]; };
+  POSITION_COLOURS.forEach(function(name) {
+    var time = /^(hr|ap)$/.test(or('Pos' + name, DEFAULT_POSITIONS['Pos' + name]));
+    settings['Custom' + name] = settings['OwnColour' + name] ? or('Colour' + name, 0xFF5500) :
+                                time ? or('HourDigitsColor', 0x0055AA) : or('DateColor', 0x555555);
+  });
+  if (settings.OwnColourLine && settings.ThemeSelect === 'cu') { settings.BatteryLineColor = or('ColourLine', 0xFF5500); }
 }
 
 // What only the newer watches can show. A Pebble / Pebble Steel that starts from another watch's
@@ -105,13 +130,26 @@ var themes = require('./colour_themes')({
 });
 
 // Settings only the phone uses, and ones each kind of watch has no use for
-var PHONE_ONLY_KEYS = themes.phoneOnlyKeys().concat(['PreviewPlatformOverride', 'PicColorMemory', 'TimeZone']);
+var PHONE_ONLY_KEYS = themes.phoneOnlyKeys().concat(['PreviewPlatformOverride', 'PicColorMemory', 'TimeZone'],
+  POSITION_COLOURS.map(function(n) { return 'Custom' + n; }));
 var NOT_APLITE_KEYS = ['TZLabel', 'TZShowAMPM', 'StepSeparator'];
 var COLOUR_KEYS = ['ShadowOn', 'BackgroundColor1', 'MinuteHandShadowColor', 'MajorTickColor', 'MinorTickColor',
                    'HourDigitsColor', 'MinutesHandColor', 'DateColor', 'BatteryLineColor', 'BTQTColor', 'BackgroundStyle',
                    'PicColor1', 'PicColor2', 'PicColor3', 'PicColor4'];
+['Top', 'Right', 'Bottom', 'Left', 'Top2', 'Bottom2', 'Line'].forEach(function(n) { COLOUR_KEYS.push('OwnColour' + n, 'Colour' + n); });
 var BW_KEYS = ['BWShadowOn', 'BWBackgroundColor1', 'BWMinuteHandShadowColor', 'BWMajorTickColor', 'BWMinHandBatLineColor',
                'BWHourDigitsColor', 'BWDateColor', 'BWBTQTColor'];
+// With Custom colours every position has a colour, so to the watch they're all positions with their own
+function applyCustomPositions(dict) {
+  if (themes.isBW() || dict[messageKeys.ThemeSelect] !== 'cu') { return; }
+  POSITION_COLOURS.forEach(function(name) {
+    var value = dict[messageKeys['Custom' + name]];
+    if (value === undefined) { return; }   // (second lines: only on the bigger watches' pages)
+    dict[messageKeys['OwnColour' + name]] = 1;
+    dict[messageKeys['Colour' + name]] = value;
+  });
+  dict[messageKeys.OwnColourLine] = 0;   // (Custom's is BatteryLineColor)
+}
 function forThisWatch(dict) {
   messages.strip(dict, PHONE_ONLY_KEYS);
   if (isAplite()) { messages.strip(dict, NOT_APLITE_KEYS); }
@@ -119,14 +157,42 @@ function forThisWatch(dict) {
 }
 
 // The second time zone and the Pebble app's complications
-var PREVIEW_FONTS = require('./preview_fonts.json');
-var readings = require('./readings')({
-  messageKeys: messageKeys,
-  messages: messages,
-  // (the preview's fonts are the watch's, so they have the same characters)
-  characters: { '1': Object.keys(PREVIEW_FONTS.C.glyphs).join(''), '2': Object.keys(PREVIEW_FONTS.J.glyphs).join('') }
-});
-function updateReadings() { readings.update(watchSettings.current(), isAplite()); }
+// What each font can show: the preview's are the watch's, so they have the same characters
+function charactersOf(font) {
+  return Object.keys(PREVIEW_FONTS[font].glyphs).concat(Object.keys(PREVIEW_ACCENTS[font].letters)).join('');
+}
+var CHARACTERS = { '1': charactersOf('C'), '2': charactersOf('J') };
+// Text with only what the watch's font can show: letters it hasn't got are spelt out or lose their
+// accent, and anything else is left out
+function fontText(text, font) {
+  // (black & white watches: what the logo's bitmap font has, which can't hold every accented letter)
+  var has = themes.isBW() ? Object.keys(PREVIEW_FONTS[font === '2' ? 'J8' : 'C8'].glyphs).join('') : CHARACTERS[font] || CHARACTERS['1'], out = '';
+  if (font === '2') { text = text.toUpperCase(); }   // (Johnston: capitals only)
+  text = text.normalize ? text.normalize('NFC') : text;
+  Array.from(text).forEach(function(c) {
+    (has.indexOf(c) >= 0 ? c : SPELT_OUT[c] || messages.plainLetters(c)).split('').forEach(function(p) {
+      if (/\s/.test(p)) { p = ' '; }
+      if (has.indexOf(p) >= 0) { out += p; }
+    });
+  });
+  return out.trim();
+}
+var readings = require('./readings')({ messageKeys: messageKeys, messages: messages, fontText: fontText });
+// What this watch's positions show, second lines included (as prv_second_shows in Monologue.c)
+function shownNow(settings) {
+  if (isAplite() || !settings) { return []; }
+  var shows = ['PosTop', 'PosRight', 'PosBottom', 'PosLeft'].map(function(key) { return String(settings[key]); });
+  if (['emery', 'gabbro'].indexOf(watchSettings.platform()) >= 0) {
+    ['PosTop', 'PosBottom'].forEach(function(key) {
+      if (['hr', 'lo', 'em'].indexOf(settings[key] || DEFAULT_POSITIONS[key]) < 0) { shows.push(String(settings[key + '2'])); }
+    });
+  }
+  return shows;
+}
+function updateReadings() {
+  var settings = watchSettings.current();
+  readings.update(settings, shownNow(settings));
+}
 
 // ---- Events ---------------------------------------------------------------------------------------
 
@@ -158,8 +224,12 @@ function sendCopyOnce() {
 // Settings on their way to the watch: the theme's colours put in, what it has no use for taken out
 function sendSettings(dict, onlyIfNew) {
   themes.applyTo(dict);
+  applyCustomPositions(dict);
   var logo = messageKeys.LogoText;
-  if (dict[logo] !== undefined) { dict[logo] = messages.watchText(dict[logo], 17); }   // (the watch's buffer)
+  if (dict[logo] !== undefined) {   // (up to 17 letters, 35 bytes: the watch's buffer)
+    var letters = Array.from(fontText(String(dict[logo]), String(dict[messageKeys.Font] || '1'))).slice(0, 17).join('');
+    dict[logo] = messages.watchText(letters, 35);
+  }
   var label = messageKeys.TZLabel;
   if (dict[label] !== undefined) { dict[label] = readings.forWatch(String(dict[label])).slice(0, 3).trim(); }
   forThisWatch(dict);

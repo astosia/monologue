@@ -1,7 +1,7 @@
 {
   "name": "monologue",
   "author": "astosia",
-  "version": "3.2.0",
+  "version": "3.4.3",
   "keywords": [
     "pebble",
     "watchface",
@@ -73,6 +73,8 @@
       "PosTop",
       "PosRight",
       "PosBottom",
+      "PosTop2",
+      "PosBottom2",
       "HandThickness",
       "CentreSize",
       "DigitalHour",
@@ -114,6 +116,22 @@
       "DateRight",
       "DateBottom",
       "DateLeft",
+      "DateTop2",
+      "DateBottom2",
+      "OwnColourTop",
+      "ColourTop",
+      "OwnColourRight",
+      "ColourRight",
+      "OwnColourBottom",
+      "ColourBottom",
+      "OwnColourLeft",
+      "ColourLeft",
+      "OwnColourTop2",
+      "ColourTop2",
+      "OwnColourBottom2",
+      "ColourBottom2",
+      "OwnColourLine",
+      "ColourLine",
       "DateLanguage",
       "TimeZone",
       "TZLabel",
@@ -139,7 +157,13 @@
       "PicColor2",
       "PicColor3",
       "PicColor4",
-      "PicColorMemory"
+      "PicColorMemory",
+      "CustomTop",
+      "CustomTop2",
+      "CustomRight",
+      "CustomBottom",
+      "CustomBottom2",
+      "CustomLeft"
     ],
     "resources": {
       "media": [
@@ -161,6 +185,7 @@
         },
         {
           "file": "fonts/Conthrax-SemiBold.otf",
+          "characterRegex": "[ -)+-;?A-Z_|\u00a3\u00b0\u00c0-\u00d6\u00d8-\u00de\u0100\u0102\u0104\u0106\u010a\u010c\u010e\u0110\u0112\u0114\u0116\u0118\u011a\u011e\u0120\u0122\u0126\u012a\u012e\u0130\u0136\u0139\u013b\u013d\u0141\u0143\u0145\u0147\u014a\u014c\u0150\u0152\u0154\u0156\u0158\u015a\u015e\u0160\u0164\u0166\u0168\u016a\u016e\u0170\u0172\u0174\u0176\u0178\u0179\u017b\u017d]",
           "name": "FONT_CONTHRAX_9",
           "targetPlatforms": [
             "aplite",
@@ -171,6 +196,7 @@
         },
         {
           "file": "fonts/Conthrax-SemiBold.otf",
+          "characterRegex": "[ -)+-;?A-Z_a-z|\u00a3\u00b0\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u0107\u010a-\u011b\u011e-\u0123\u0126\u0127\u012a\u012b\u012e-\u0131\u0136\u0137\u0139-\u013e\u0141-\u0148\u014a-\u014d\u0150-\u015b\u015e-\u0161\u0164-\u016b\u016e-\u017e]",
           "name": "FONT_CONTHRAX_8",
           "targetPlatforms": [
             "aplite",
@@ -260,8 +286,34 @@
           "type": "raw"
         },
         {
+          "file": "data/Conthrax-accents.bin",
+          "name": "CONTHRAX_ACCENTS",
+          "targetPlatforms": [
+            "basalt",
+            "chalk",
+            "diorite",
+            "emery",
+            "flint",
+            "gabbro"
+          ],
+          "type": "raw"
+        },
+        {
           "file": "data/Johnston.ffont",
           "name": "FONT_JOHNSTON_FCTX",
+          "targetPlatforms": [
+            "basalt",
+            "chalk",
+            "diorite",
+            "emery",
+            "flint",
+            "gabbro"
+          ],
+          "type": "raw"
+        },
+        {
+          "file": "data/Johnston-accents.bin",
+          "name": "JOHNSTON_ACCENTS",
           "targetPlatforms": [
             "basalt",
             "chalk",

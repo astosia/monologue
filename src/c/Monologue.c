@@ -1,6 +1,7 @@
 #include <pebble.h>
 #include "Monologue.h"
 #include "layout.h"
+#include "accents.h"
 #include "backgrounds.h"
 #include "utils/weekday.h"
 #include "utils/month.h"
@@ -17,6 +18,9 @@
 #ifndef PBL_PLATFORM_APLITE
 #define HAS_LINES   // steps, the second time zone and the Pebble app's complications
 #define HAS_FCTX
+#if defined(PBL_PLATFORM_EMERY) || defined(PBL_PLATFORM_GABBRO)
+#define HAS_SECOND_LINES   // under what the top and bottom positions show
+#endif
 #include "fctx/fctx.h"
 #include "fctx/ffont.h"
 #include "fctx/fctx_text.h"
@@ -29,6 +33,10 @@
 
 // The setting a colour comes from: the colour watches' or the black & white ones'
 #define COLOUR(c, bw) PBL_IF_COLOR_ELSE(settings.c, settings.bw)
+// The same for something in a position, which may have a colour of its own (OwnColour's index)
+#define SLOT_COLOUR(i, c, bw) PBL_IF_COLOR_ELSE(settings.OwnColourOn[i] ? settings.OwnColour[i] : settings.c, settings.bw)
+#define SECOND_COLOUR(slot) ((slot) == SLOT_BOTTOM ? 5 : 4)
+_Static_assert(sizeof(ClaySettings) <= PERSIST_DATA_MAX_LENGTH, "the settings no longer fit in one save");
 
 static Window *s_window;
 static Layer *s_bg_layer;      // background and ticks
@@ -142,6 +150,7 @@ static void prv_load_settings(void) {
   // 2.1.0's settings page had no default here and saved a blank, which lost the AM/PM marker
   // ("Empty" is "em", so a blank was never chosen)
   if (settings.PosRight[0] == '\0') { strcpy(settings.PosRight, "ap"); }
+  if (!settings.Logo[0]) { strcpy(settings.Logo, settings.LogoText); }   // saved before 3.4.2
 }
 
 static const char *prv_slot_shows(int slot) {
@@ -156,15 +165,32 @@ static const char *prv_slot_shows(int slot) {
 #ifdef HAS_LINES
 // Steps, the second time zone and the Pebble app's complications: a line of text each, placed and
 // sized in the same way (prv_place_line)
-static bool prv_shows_steps(int slot) { return strcmp(prv_slot_shows(slot), "st") == 0; }
-static bool prv_shows_zone(int slot) { return strcmp(prv_slot_shows(slot), "tz") == 0; }
-static int prv_shows_app(int slot) {   // 1 - 5, or 0
-  const char *shows = prv_slot_shows(slot);
+static bool prv_is_steps(const char *shows) { return strcmp(shows, "st") == 0; }
+static bool prv_is_zone(const char *shows) { return strcmp(shows, "tz") == 0; }
+static int prv_is_app(const char *shows) {   // 1 - 5, or 0
   return shows[0] == 'p' && shows[1] >= '1' && shows[1] <= '0' + APP_TEXT_COUNT ? shows[1] - '0' : 0;
 }
-static bool prv_shows_line(int slot) { return prv_shows_steps(slot) || prv_shows_zone(slot) || prv_shows_app(slot); }
+static bool prv_shows_line(int slot) {
+  const char *shows = prv_slot_shows(slot);
+  return prv_is_steps(shows) || prv_is_zone(shows) || prv_is_app(shows);
+}
+
+// What a position's second line shows, or NULL if it hasn't one. (The time digits, and the battery
+// and logo together, need all the room.)
+static const char *prv_second_shows(int slot) {
+#ifdef HAS_SECOND_LINES
+  if (slot != SLOT_TOP && slot != SLOT_BOTTOM) { return NULL; }
+  const char *first = prv_slot_shows(slot), *second = settings.Second[slot == SLOT_BOTTOM];
+  if (!second[0] || strcmp(second, "em") == 0) { return NULL; }
+  if (strcmp(first, "hr") == 0 || strcmp(first, "lo") == 0 || strcmp(first, "em") == 0) { return NULL; }
+  return second;
+#else
+  return NULL;
+#endif
+}
+
 static bool prv_any_line(void) {
-  for (int i = 0; i < SLOT_COUNT; i++) { if (prv_shows_line(i)) { return true; } }
+  for (int i = 0; i < SLOT_COUNT; i++) { if (prv_shows_line(i) || prv_second_shows(i)) { return true; } }
   return false;
 }
 
@@ -188,7 +214,10 @@ static void prv_load_readings(void) {
 static void prv_read_steps(void) {
 #ifdef PBL_HEALTH
   bool wanted = false;
-  for (int i = 0; i < SLOT_COUNT; i++) { wanted = wanted || prv_shows_steps(i); }
+  for (int i = 0; i < SLOT_COUNT; i++) {
+    const char *second = prv_second_shows(i);
+    wanted = wanted || prv_is_steps(prv_slot_shows(i)) || (second && prv_is_steps(second));
+  }
   if (!wanted) { return; }
   time_t start = time_start_of_today(), now = time(NULL);
   bool available = health_service_metric_accessible(HealthMetricStepCount, start, now) & HealthServiceAccessibilityMaskAvailable;
@@ -196,6 +225,8 @@ static void prv_read_steps(void) {
 #endif
 }
 #endif
+
+#define TEXT_MAX 40   // bytes: the longest text a position shows
 
 // ---------------------------------------------------------------------------------------------
 // Fonts
@@ -235,6 +266,11 @@ static bool prv_slot_uses_fctx(int slot) {
 }
 #endif
 
+#ifdef HAS_FCTX
+static uint16_t s_accents[ACCENTS_MAX];   // the accented letters it was loaded with
+static int s_accent_count;
+#endif
+
 // Loads the chosen font (only that one is kept in memory). Does nothing if it already is.
 static void prv_load_fonts(void) {
   int font = settings.Font == FONT_JOHNSTON ? FONT_JOHNSTON : FONT_CONTHRAX;
@@ -253,11 +289,24 @@ static void prv_load_fonts(void) {
   wanted = false;   // (diorite, flint: only for positions that aren't at 100%)
   for (int i = 0; i < SLOT_COUNT; i++) { if (settings.SlotSize[i] != 100) { wanted = true; } }
 #endif
+  // the accented letters in what the wearer or the Pebble app wrote
+  uint16_t accents[ACCENTS_MAX];
+  int count = accents_collect(settings.Logo, accents, 0);
+  count = accents_collect(settings.TZLabel, accents, count);
+  for (int i = 0; i < SLOT_COUNT; i++) {
+    const char *second = prv_second_shows(i);
+    int app = prv_is_app(prv_slot_shows(i)), second_app = second ? prv_is_app(second) : 0;
+    if (app) { count = accents_collect(s_readings.app[app - 1], accents, count); }
+    if (second_app) { count = accents_collect(s_readings.app[second_app - 1], accents, count); }
+  }
   if (!wanted) {
     prv_unload_ffont();
-  } else if (s_ffont_loaded != font) {
+  } else if (s_ffont_loaded != font || count != s_accent_count || memcmp(accents, s_accents, count * sizeof(accents[0]))) {
     prv_unload_ffont();
-    s_ffont = ffont_create_from_resource(font == FONT_JOHNSTON ? RESOURCE_ID_FONT_JOHNSTON_FCTX : RESOURCE_ID_FONT_CONTHRAX_FCTX);
+    memcpy(s_accents, accents, count * sizeof(accents[0]));
+    s_accent_count = count;
+    s_ffont = accents_load_font(font == FONT_JOHNSTON ? RESOURCE_ID_FONT_JOHNSTON_FCTX : RESOURCE_ID_FONT_CONTHRAX_FCTX,
+                                font == FONT_JOHNSTON ? RESOURCE_ID_JOHNSTON_ACCENTS : RESOURCE_ID_CONTHRAX_ACCENTS, accents, count);
     s_ffont_loaded = s_ffont ? font : 0;
   }
 #endif
@@ -267,7 +316,6 @@ static void prv_load_fonts(void) {
 // What the positions say
 // ---------------------------------------------------------------------------------------------
 
-#define TEXT_MAX 20
 
 // The hour or, with the hour on the hand, the minutes
 static void prv_digits_text(char *out) {
@@ -351,9 +399,9 @@ static void prv_clock_text(int hour, int minute, bool am_pm, char *out) {
 
 // What a line says ("--" when there's nothing to show). widest: the longest it gets instead, so that
 // nothing moves or changes size with the steps or the time.
-static void prv_line_text(int slot, bool widest, char *out) {
-  int app = prv_shows_app(slot);
-  if (prv_shows_steps(slot)) {
+static void prv_line_text(const char *shows, bool widest, char *out) {
+  int app = prv_is_app(shows);
+  if (prv_is_steps(shows)) {
     int steps = widest && s_steps < 20000 ? 20000 : (int)s_steps;
     char separator = settings.StepSeparator == 1 ? ',' : settings.StepSeparator == 2 ? '.' : 0;
     if (settings.StepSeparator == 0) { separator = strncmp(prv_date_language(), "en", 2) == 0 ? ',' : '.'; }
@@ -365,7 +413,7 @@ static void prv_line_text(int slot, bool widest, char *out) {
       snprintf(out, TEXT_MAX, "%d", steps);
     }
 
-  } else if (prv_shows_zone(slot)) {
+  } else if (prv_is_zone(shows)) {
     char clock[TEXT_MAX] = "--";
     if (widest) {
       snprintf(clock, sizeof(clock), settings.TZShowAMPM && !clock_is_24h_style() ? "00:00 PM" : "00:00");
@@ -413,7 +461,7 @@ static int prv_date_x(const SlotLayout *l, bool day) {
 }
 
 static void prv_logo_text(char *out) {
-  snprintf(out, TEXT_MAX, "%s", settings.LogoText);
+  snprintf(out, TEXT_MAX, "%s", settings.Logo);
   if (settings.Font == FONT_JOHNSTON) {   // Johnston has capitals only
     for (char *c = out; *c; c++) { if (*c >= 'a' && *c <= 'z') { *c -= 'a' - 'A'; } }
   }
@@ -448,11 +496,16 @@ static fixed_t prv_cap_middle(int role, int y, bool from_middle) {
 #ifdef HAS_FCTX
 // Splits a logo that's too long for one line at a space. Returns the second line, or NULL.
 static char *prv_wrap_logo(char *text) {
-  if ((int)strlen(text) <= layout.logo_wrap) { return NULL; }
-  for (int i = layout.logo_wrap; i > 0; i--) {
-    if (text[i] == ' ') { text[i] = '\0'; return text + i + 1; }
+  int letters = 0;
+  char *space = NULL;   // the last one that leaves few enough letters before it
+  for (char *c = text; *c; c++) {
+    if (((uint8_t)*c & 0xC0) == 0x80) { continue; }   // (the rest of an accented letter)
+    if (*c == ' ' && letters > 0 && letters <= layout.logo_wrap) { space = c; }
+    letters++;
   }
-  return NULL;
+  if (letters <= layout.logo_wrap || !space) { return NULL; }
+  *space = '\0';
+  return space + 1;
 }
 
 #endif
@@ -641,16 +694,19 @@ static int prv_try_line(int slot, SlotLayout *l, const char *text, int role, int
 #define LINE_SMALLEST PBL_IF_COLOR_ELSE(85, 100)   // % of the logo's size
 static void prv_place_line(int slot, SlotLayout *l) {
   char text[TEXT_MAX];
-  prv_line_text(slot, true, text);
+  prv_line_text(prv_slot_shows(slot), true, text);
   // the best place to split it: the space that leaves the shortest longer half
-  int spaces = 0, best_split = 0, best_length = TEXT_MAX, length = strlen(text);
-  for (int i = 0; i < length; i++) {
-    if (text[i] != ' ') { continue; }
+  int spaces = 0, best_split = 0, best_length = TEXT_MAX, length = 0, before = 0;
+  for (char *c = text; *c; c++) { length += ((uint8_t)*c & 0xC0) != 0x80; }   // (letters, not bytes)
+  for (char *c = text; *c; c++) {
+    if (((uint8_t)*c & 0xC0) == 0x80) { continue; }
+    int i = before++;
+    if (*c != ' ') { continue; }
     spaces++;
     int longer = i > length - i - 1 ? i : length - i - 1;
     if (longer < best_length) { best_length = longer; best_split = spaces; }
   }
-  if (best_split && prv_shows_zone(slot) && settings.TZLabel[0]) { best_split = 1; }   // after the label
+  if (best_split && prv_is_zone(prv_slot_shows(slot)) && settings.TZLabel[0]) { best_split = 1; }   // after the label
   for (int role = ROLE_DATE; role <= ROLE_LOGO; role++) {
     if (prv_try_line(slot, l, text, role, 0) == 100) { return; }
     if (best_split && prv_try_line(slot, l, text, role, best_split) == 100) { return; }
@@ -661,9 +717,81 @@ static void prv_place_line(int slot, SlotLayout *l) {
 }
 #endif
 
+#ifdef HAS_SECOND_LINES
+// A position with a second line: both are lines of text, whatever they show, one above and one below
+// where a date goes on its own
+typedef struct { uint8_t role, pct; int16_t room, y; } PairLine;
+static PairLine s_pair[2][2];   // [top, bottom][first, second]
+#define PAIR_STEP (layout.text_size[ROLE_DATE] + 3)   // px between them
+
+static const char *prv_pair_shows(int slot, int line) { return line ? prv_second_shows(slot) : prv_slot_shows(slot); }
+
+// What one says. For a date's or the zone's widest, `sample` (0 - 11) picks the month and weekday.
+static void prv_pair_text(int slot, int line, int sample, char *out) {
+  const char *shows = prv_pair_shows(slot, line);
+  bool widest = sample >= 0;
+  if (strcmp(shows, "dt") == 0) {
+    int format = line ? settings.SecondDate[slot == SLOT_BOTTOM] : settings.DateFormat[slot];
+    int weekday = widest ? sample % 7 : s_now.tm_wday, day = widest ? 30 : s_now.tm_mday;
+    if (format == DATE_WEEKDAY_DAY) {
+      char name[TEXT_MAX];
+      prv_weekday_text(weekday, name);
+      snprintf(out, TEXT_MAX, "%.8s %d", name, day);
+    } else {
+      prv_date_text(format, false, weekday, widest ? sample : s_now.tm_mon, day, widest ? 30 : prv_iso_week(&s_now), out);
+    }
+  } else if (strcmp(shows, "ba") == 0) {   // (with a %, as it may be next to another number)
+    snprintf(out, TEXT_MAX, "%d%%", widest ? 100 : battery_state_service_peek().charge_percent);
+  } else if (strcmp(shows, "ap") == 0) {
+    snprintf(out, TEXT_MAX, "%s", clock_is_24h_style() ? "" : widest || s_now.tm_hour < 12 ? "AM" : "PM");
+  } else if (strcmp(shows, "lg") == 0) {
+    prv_logo_text(out);
+  } else {
+    prv_line_text(shows, widest, out);
+  }
+}
+
+static fixed_t prv_pair_width(int slot, int line, int role) {
+  char text[TEXT_MAX];
+  fixed_t widest = 0;
+  int samples = strcmp(prv_pair_shows(slot, line), "dt") == 0 ? 12 : 1;
+  for (int i = 0; i < samples; i++) {
+    prv_pair_text(slot, line, i, text);
+    fixed_t width = prv_text_width(role, text);
+    if (width > widest) { widest = width; }
+  }
+  return widest;
+}
+
+// Each line at the date's size if it fits (the logo at its own), or the logo's, or a bit smaller still
+static void prv_place_pair(int slot, SlotLayout *l) {
+  l->x = bounds.size.w / 2;
+  for (int i = 0; i < 2; i++) {
+    PairLine *line = &s_pair[slot == SLOT_BOTTOM][i];
+    line->y = l->date_y - PAIR_STEP / 2 + i * PAIR_STEP;
+    line->role = strcmp(prv_pair_shows(slot, i), "lg") == 0 ? ROLE_LOGO : ROLE_DATE;
+    for (;;) {
+      int middle = FIXED_TO_INT(prv_cap_middle(line->role, line->y, false)), half = layout.text_size[line->role] * 2 / 5 + 1;
+      line->room = 2 * prv_line_reach(slot, middle, half);
+      int width = FIXED_TO_INT(prv_pair_width(slot, i, line->role)) + 1;
+      int pct = width <= line->room ? 100 : line->room * 100 / width;
+      line->pct = pct < LINE_SMALLEST ? LINE_SMALLEST : pct;
+      if (pct == 100 || line->role == ROLE_LOGO) { break; }
+      line->role = ROLE_LOGO;
+    }
+  }
+}
+#endif
+
 static void prv_place_slot(int slot) {
   SlotLayout *l = &s_slot[slot];
   *l = layout.slot[slot];
+#ifdef HAS_SECOND_LINES
+  if (prv_second_shows(slot) && s_ffont) {
+    prv_place_pair(slot, l);
+    return;
+  }
+#endif
 #ifdef HAS_LINES
   if (prv_shows_line(slot)) {
     prv_place_line(slot, l);
@@ -711,6 +839,20 @@ static bool prv_slot_box(int slot, SlotBox *box) {
   const SlotLayout *l = &s_slot[slot];
   const char *shows = prv_slot_shows(slot);
   box->cx = INT_TO_FIXED(l->x);
+#ifdef HAS_SECOND_LINES
+  if (prv_second_shows(slot)) {
+    fixed_t width = 0;
+    for (int i = 0; i < 2; i++) {
+      const PairLine *line = &s_pair[slot == SLOT_BOTTOM][i];
+      width = prv_max(width, prv_pair_width(slot, i, line->role) * line->pct / 100);
+    }
+    if (width > INT_TO_FIXED(bounds.size.w)) { width = INT_TO_FIXED(bounds.size.w); }
+    box->cy = prv_cap_middle(ROLE_DATE, l->date_y - PAIR_STEP / 2, false) + INT_TO_FIXED(PAIR_STEP) / 2;
+    box->left = box->right = width / 2;
+    box->top = box->bottom = (prv_cap_height(ROLE_DATE) + INT_TO_FIXED(PAIR_STEP)) / 2;
+    return true;
+  }
+#endif
   if (strcmp(shows, "hr") == 0 || strcmp(shows, "ap") == 0) {
     bool digits = shows[0] == 'h';
     int role = digits ? ROLE_DIGITS : ROLE_BATTERY;
@@ -742,7 +884,7 @@ static bool prv_slot_box(int slot, SlotBox *box) {
   if (prv_shows_line(slot)) {
     const LineFit *line = &s_line[slot];
     char text[TEXT_MAX];
-    prv_line_text(slot, true, text);
+    prv_line_text(prv_slot_shows(slot), true, text);
     char *second = prv_split_line(text, line->split);
     fixed_t width = prv_text_width(line->role, text);
     if (second) { width = prv_max(width, prv_text_width(line->role, second)); }
@@ -775,6 +917,43 @@ static bool prv_slot_box(int slot, SlotBox *box) {
   return false;
 }
 
+#endif
+
+// The 144px wide watches have an icon either side of the bottom position. When it shows a logo too wide
+// to go between them, they move up out of its way.
+static int s_icon_raise;   // px
+#define ICON_RAISE_MAX 16
+static void prv_place_icons(void) {
+  s_icon_raise = 0;
+  if (layout.icon_alone_x || !settings.ShowBTQTIcons || !prv_shows_logo(SLOT_BOTTOM)) { return; }
+  const SlotLayout *l = &s_slot[SLOT_BOTTOM];
+  char text[TEXT_MAX];
+  prv_logo_text(text);
+  int width = 0, size = 100;
+#ifdef HAS_FCTX
+  size = settings.SlotSize[SLOT_BOTTOM];
+  if (prv_slot_uses_fctx(SLOT_BOTTOM)) {
+    char *line2 = prv_wrap_logo(text);
+    fixed_t wide = prv_text_width(ROLE_LOGO, text);
+    if (line2) { wide = prv_max(wide, prv_text_width(ROLE_LOGO, line2)); }
+    width = FIXED_TO_INT(wide * size / 100);
+  }
+#endif
+#ifdef HAS_BITMAP_TEXT
+  if (!width) {
+    width = graphics_text_layout_get_content_size(text, s_bitmap_font[ROLE_LOGO], GRect(0, 0, prv_logo_width(SLOT_BOTTOM, text), 40),
+                                                  GTextOverflowModeWordWrap, GTextAlignmentCenter).w;
+  }
+#endif
+  int left = l->x - (layout.bt_x + 5), right = layout.qt_x - 8 - l->x;   // to the edges of the icons
+  if (width / 2 <= (left < right ? left : right) - 4) { return; }
+  // the logo's top (its capitals are up to 78% of its size)
+  int top = FIXED_TO_INT(prv_cap_middle(ROLE_LOGO, l->logo_y, false) - prv_em(ROLE_LOGO) * 39 / 100 * size / 100);
+  int raise = layout.qt_y + 17 - top;
+  s_icon_raise = raise < 0 ? 0 : raise > ICON_RAISE_MAX ? ICON_RAISE_MAX : raise;
+}
+
+#ifdef HAS_FCTX
 static bool prv_hits_icon(int icon_x, int icon_y, fixed_t l, fixed_t t, fixed_t r, fixed_t b) {
   // (the icons are 16px, from the top of their box; 1px clear above and below)
   return r > INT_TO_FIXED(icon_x - 8) && l < INT_TO_FIXED(icon_x + 8) &&
@@ -813,8 +992,8 @@ static bool prv_box_fits(int slot, fixed_t l, fixed_t t, fixed_t r, fixed_t b) {
     return false;
   }
   // clear of the icons (whether or not they're showing right now, so nothing moves when they do)
-  if (settings.ShowBTQTIcons && (prv_hits_icon(layout.bt_x, layout.bt_y, l, t, r, b) ||
-                                 prv_hits_icon(layout.qt_x, layout.qt_y, l, t, r, b))) { return false; }
+  if (settings.ShowBTQTIcons && (prv_hits_icon(layout.bt_x, layout.bt_y - s_icon_raise, l, t, r, b) ||
+                                 prv_hits_icon(layout.qt_x, layout.qt_y - s_icon_raise, l, t, r, b))) { return false; }
   return true;
 }
 
@@ -825,7 +1004,7 @@ static bool prv_box_fits(int slot, fixed_t l, fixed_t t, fixed_t r, fixed_t b) {
 static void prv_fit_slot(int slot) {
   SlotFit *fit = &s_fit[slot];
   int wanted = settings.SlotSize[slot];
-  int most = prv_shows_line(slot) ? s_line[slot].pct : 100;   // (a long line may already be smaller)
+  int most = prv_shows_line(slot) && !prv_second_shows(slot) ? s_line[slot].pct : 100;   // (a long line may already be smaller)
   *fit = (SlotFit) { .pct = wanted < most ? wanted : most };
   if (!s_ffont || !prv_slot_box(slot, &s_box[slot]) || wanted <= 100 || most < 100) { return; }
   SlotBox box = s_box[slot];
@@ -849,6 +1028,7 @@ static void prv_fit_slot(int slot) {
 static void prv_update_layout(void) {
   prv_load_fonts();
   for (int i = 0; i < SLOT_COUNT; i++) { prv_place_slot(i); }
+  prv_place_icons();
 #ifdef HAS_FCTX
   for (int i = 0; i < SLOT_COUNT; i++) { prv_fit_slot(i); }
 #endif
@@ -863,6 +1043,7 @@ typedef struct {
   int slot;
 #ifdef HAS_FCTX
   bool use_fctx;
+  int line_pct;   // a second line's (or its first's) own size, on top of the position's
   FContext fctx;
 #endif
 } TextDraw;
@@ -873,7 +1054,7 @@ static void prv_draw_text(TextDraw *d, int role, const char *text, int x, int y,
   if (d->use_fctx) {
     const SlotFit *fit = &s_fit[d->slot];
     const SlotBox *box = &s_box[d->slot];
-    fixed_t em = prv_em(role) * fit->pct / 100;
+    fixed_t em = prv_em(role) * fit->pct / 100 * d->line_pct / 100;
     fixed_t dx = INT_TO_FIXED(x) - box->cx, dy = prv_cap_middle(role, y, from_middle) - box->cy;
     fctx_set_fill_color(&d->fctx, colour);
     fctx_set_scale(&d->fctx, FPoint(s_ffont->units_per_em, -s_ffont->units_per_em), FPoint(em, em));
@@ -895,29 +1076,45 @@ static void prv_draw_text(TextDraw *d, int role, const char *text, int x, int y,
 
 #ifdef HAS_LINES
 // Removes characters from the end (whole ones, and spaces left there) until it fits
-static void prv_cut_to_fit(int slot, char *text) {
-  const LineFit *line = &s_line[slot];
+static void prv_cut_text(int slot, int role, int room, char *text) {
   int length = strlen(text);
-  while (length > 0 && FIXED_TO_INT(prv_width(slot, line->role, text)) > line->room * 100 / line->pct) {
+  while (length > 0 && FIXED_TO_INT(prv_width(slot, role, text)) > room) {
     do { length--; } while (length > 0 && ((uint8_t)text[length] & 0xC0) == 0x80);
     while (length > 0 && text[length - 1] == ' ') { length--; }
     text[length] = '\0';
   }
 }
 
+#ifdef HAS_SECOND_LINES
+static void prv_draw_pair(TextDraw *d) {
+  for (int i = 0; i < 2; i++) {
+    const PairLine *line = &s_pair[d->slot == SLOT_BOTTOM][i];
+    char text[TEXT_MAX];
+    prv_pair_text(d->slot, i, -1, text);
+    prv_cut_text(d->slot, line->role, line->room * 100 / line->pct, text);
+    bool am_pm = strcmp(prv_pair_shows(d->slot, i), "ap") == 0;
+    d->line_pct = line->pct;
+    int own = i ? SECOND_COLOUR(d->slot) : d->slot;
+    prv_draw_text(d, line->role, text, s_slot[d->slot].x, line->y, false,
+                  am_pm ? SLOT_COLOUR(own, HourDigitsColor, BWHourDigitsColor) : SLOT_COLOUR(own, DateColor, BWDateColor));
+  }
+  d->line_pct = 100;
+}
+#endif
+
 static void prv_draw_line(TextDraw *d) {
   const LineFit *line = &s_line[d->slot];
   const SlotLayout *l = &s_slot[d->slot];
-  GColor colour = COLOUR(DateColor, BWDateColor);
+  GColor colour = SLOT_COLOUR(d->slot, DateColor, BWDateColor);
   char text[TEXT_MAX];
-  prv_line_text(d->slot, false, text);
+  prv_line_text(prv_slot_shows(d->slot), false, text);
   char *second = prv_split_line(text, line->split);
-  int y = second ? l->date_y - line->step / 2 : l->date_y;
+  int y = second ? l->date_y - line->step / 2 : l->date_y, room = line->room * 100 / line->pct;
   if (second) {
-    prv_cut_to_fit(d->slot, second);
+    prv_cut_text(d->slot, line->role, room, second);
     prv_draw_text(d, line->role, second, l->x, y + line->step, false, colour);
   }
-  prv_cut_to_fit(d->slot, text);
+  prv_cut_text(d->slot, line->role, room, text);
   prv_draw_text(d, line->role, text, l->x, y, false, colour);
 }
 #endif
@@ -933,7 +1130,8 @@ static void prv_draw_battery_line(TextDraw *d, int percent) {
     width = width * s_fit[d->slot].pct / 100;
   }
 #endif
-  graphics_context_set_fill_color(d->ctx, COLOUR(BatteryLineColor, BWMinHandBatLineColor));
+  graphics_context_set_fill_color(d->ctx, PBL_IF_COLOR_ELSE(settings.LineColourOn ? settings.LineColour : settings.BatteryLineColor,
+                                                             settings.BWMinHandBatLineColor));
   graphics_fill_rect(d->ctx, GRect(x - width / 2, y, width, 2), 1, GCornersBottom);
 }
 
@@ -942,6 +1140,12 @@ static void prv_draw_slot(TextDraw *d, int percent) {
   const char *shows = prv_slot_shows(d->slot);
   char text[TEXT_MAX];
 
+#ifdef HAS_SECOND_LINES
+  if (prv_second_shows(d->slot)) {
+    prv_draw_pair(d);
+    return;
+  }
+#endif
 #ifdef HAS_LINES
   if (prv_shows_line(d->slot)) {
     prv_draw_line(d);
@@ -950,37 +1154,37 @@ static void prv_draw_slot(TextDraw *d, int percent) {
 #endif
   if (strcmp(shows, "hr") == 0) {
     prv_digits_text(text);
-    prv_draw_text(d, ROLE_DIGITS, text, l->x, l->digits_y, true, COLOUR(HourDigitsColor, BWHourDigitsColor));
+    prv_draw_text(d, ROLE_DIGITS, text, l->x, l->digits_y, true, SLOT_COLOUR(d->slot, HourDigitsColor, BWHourDigitsColor));
 
   } else if (strcmp(shows, "ap") == 0 && !clock_is_24h_style()) {
     strftime(text, sizeof(text), "%p", &s_now);
-    prv_draw_text(d, ROLE_BATTERY, text, l->x, l->ampm_y, true, COLOUR(HourDigitsColor, BWHourDigitsColor));
+    prv_draw_text(d, ROLE_BATTERY, text, l->x, l->ampm_y, true, SLOT_COLOUR(d->slot, HourDigitsColor, BWHourDigitsColor));
 
   } else if (strcmp(shows, "dt") == 0 && settings.DateFormat[d->slot] != DATE_WEEKDAY_DAY) {
     prv_date_text(settings.DateFormat[d->slot], s_short_month[d->slot], s_now.tm_wday, s_now.tm_mon, s_now.tm_mday, prv_iso_week(&s_now), text);
-    prv_draw_text(d, s_date_role[d->slot], text, l->x, l->date_y, false, COLOUR(DateColor, BWDateColor));
+    prv_draw_text(d, s_date_role[d->slot], text, l->x, l->date_y, false, SLOT_COLOUR(d->slot, DateColor, BWDateColor));
 
   } else if (strcmp(shows, "dt") == 0) {
     prv_weekday_text(s_now.tm_wday, text);
-    prv_draw_text(d, ROLE_DATE, text, prv_date_x(l, false), l->date_y, false, COLOUR(DateColor, BWDateColor));
+    prv_draw_text(d, ROLE_DATE, text, prv_date_x(l, false), l->date_y, false, SLOT_COLOUR(d->slot, DateColor, BWDateColor));
     snprintf(text, sizeof(text), "%d", s_now.tm_mday);
-    prv_draw_text(d, ROLE_DATE, text, prv_date_x(l, true), l->date_y, false, COLOUR(DateColor, BWDateColor));
+    prv_draw_text(d, ROLE_DATE, text, prv_date_x(l, true), l->date_y, false, SLOT_COLOUR(d->slot, DateColor, BWDateColor));
 
   } else {
     if (prv_shows_battery(d->slot) && settings.EnableBattery) {
       snprintf(text, sizeof(text), "%d", percent);
       prv_draw_text(d, ROLE_BATTERY, text, l->x, settings.EnableBatteryLine ? l->battery_y : l->battery_alone_y, false,
-                    COLOUR(DateColor, BWDateColor));
+                    SLOT_COLOUR(d->slot, DateColor, BWDateColor));
     }
     if (prv_shows_logo(d->slot)) {
       prv_logo_text(text);
 #ifdef HAS_FCTX
       char *line2 = d->use_fctx ? prv_wrap_logo(text) : NULL;   // (graphics_draw_text wraps by itself)
       if (line2) {
-        prv_draw_text(d, ROLE_LOGO, line2, l->x, l->logo_y + layout.text_size[ROLE_LOGO] + 2, false, COLOUR(DateColor, BWDateColor));
+        prv_draw_text(d, ROLE_LOGO, line2, l->x, l->logo_y + layout.text_size[ROLE_LOGO] + 2, false, SLOT_COLOUR(d->slot, DateColor, BWDateColor));
       }
 #endif
-      prv_draw_text(d, ROLE_LOGO, text, l->x, l->logo_y, false, COLOUR(DateColor, BWDateColor));
+      prv_draw_text(d, ROLE_LOGO, text, l->x, l->logo_y, false, SLOT_COLOUR(d->slot, DateColor, BWDateColor));
     }
     if (prv_shows_battery(d->slot) && settings.EnableBatteryLine) { prv_draw_battery_line(d, percent); }
   }
@@ -1002,6 +1206,7 @@ static void prv_text_update_proc(Layer *layer, GContext *ctx) {
   for (d.slot = 0; d.slot < SLOT_COUNT; d.slot++) {
 #ifdef HAS_FCTX
     d.use_fctx = prv_slot_uses_fctx(d.slot);
+    d.line_pct = 100;
 #endif
     prv_draw_slot(&d, percent);
   }
@@ -1068,8 +1273,8 @@ static void prv_icons_update_proc(Layer *layer, GContext *ctx) {
   bool lost = !connection_service_peek_pebble_app_connection(), quiet = quiet_time_is_active();
   bool alone = layout.icon_alone_x && lost != quiet;
   graphics_context_set_text_color(ctx, COLOUR(BTQTColor, BWBTQTColor));
-  if (lost) { prv_draw_icon(ctx, "z", alone ? layout.icon_alone_x : layout.bt_x, layout.bt_y); }
-  if (quiet) { prv_draw_icon(ctx, "\U0000E061", alone ? layout.icon_alone_x : layout.qt_x, layout.qt_y); }
+  if (lost) { prv_draw_icon(ctx, "z", alone ? layout.icon_alone_x : layout.bt_x, layout.bt_y - s_icon_raise); }
+  if (quiet) { prv_draw_icon(ctx, "\U0000E061", alone ? layout.icon_alone_x : layout.qt_x, layout.qt_y - s_icon_raise); }
 }
 
 static void prv_hand_update_proc(Layer *layer, GContext *ctx) {
@@ -1252,6 +1457,12 @@ static void prv_inbox_received_handler(DictionaryIterator *iter, void *context) 
   if (label_t) { messages_tuple_text(label_t, settings.TZLabel, sizeof(settings.TZLabel)); }
   prv_get_bool(iter, MESSAGE_KEY_TZShowAMPM, &settings.TZShowAMPM);
   settings.StepSeparator = prv_int(iter, MESSAGE_KEY_StepSeparator, settings.StepSeparator, 0, 3);
+#ifdef HAS_SECOND_LINES
+  prv_get_code(iter, MESSAGE_KEY_PosTop2, settings.Second[0]);
+  prv_get_code(iter, MESSAGE_KEY_PosBottom2, settings.Second[1]);
+  settings.SecondDate[0] = prv_int(iter, MESSAGE_KEY_DateTop2, settings.SecondDate[0], 0, DATE_LAST);
+  settings.SecondDate[1] = prv_int(iter, MESSAGE_KEY_DateBottom2, settings.SecondDate[1], 0, DATE_LAST);
+#endif
 #endif
 
   prv_get_bool(iter, MESSAGE_KEY_ForegroundShape, &settings.ForegroundShape);
@@ -1265,8 +1476,8 @@ static void prv_inbox_received_handler(DictionaryIterator *iter, void *context) 
   int ticks = prv_int(iter, MESSAGE_KEY_MinorTickCount, settings.MinorTickCount, 0, 60);
   settings.MinorTickCount = ticks == 24 || ticks == 48 ? ticks : 60;
   Tuple *logo_t = dict_find(iter, MESSAGE_KEY_LogoText);
-  if (logo_t) { messages_tuple_text(logo_t, settings.LogoText, sizeof(settings.LogoText)); }
-  if (!settings.LogoText[0]) { strcpy(settings.LogoText, "monologue"); }   // left blank
+  if (logo_t) { messages_tuple_text(logo_t, settings.Logo, sizeof(settings.Logo)); }
+  if (!settings.Logo[0]) { strcpy(settings.Logo, "monologue"); }   // left blank
 
   settings.HandThickness = prv_int(iter, MESSAGE_KEY_HandThickness, settings.HandThickness, 1, 5);
   settings.CentreSize = prv_int(iter, MESSAGE_KEY_CentreSize, settings.CentreSize, 0, 20);
@@ -1291,6 +1502,16 @@ static void prv_inbox_received_handler(DictionaryIterator *iter, void *context) 
   prv_get_colour(iter, MESSAGE_KEY_BatteryLineColor, &settings.BatteryLineColor);
   prv_get_colour(iter, MESSAGE_KEY_BTQTColor, &settings.BTQTColor);
   settings.BackgroundStyle = prv_int(iter, MESSAGE_KEY_BackgroundStyle, settings.BackgroundStyle, 0, 9);
+  const uint32_t own_on_keys[6] = { MESSAGE_KEY_OwnColourTop, MESSAGE_KEY_OwnColourRight, MESSAGE_KEY_OwnColourBottom,
+                                    MESSAGE_KEY_OwnColourLeft, MESSAGE_KEY_OwnColourTop2, MESSAGE_KEY_OwnColourBottom2 };
+  const uint32_t own_keys[6] = { MESSAGE_KEY_ColourTop, MESSAGE_KEY_ColourRight, MESSAGE_KEY_ColourBottom,
+                                 MESSAGE_KEY_ColourLeft, MESSAGE_KEY_ColourTop2, MESSAGE_KEY_ColourBottom2 };
+  for (int i = 0; i < 6; i++) {
+    prv_get_bool(iter, own_on_keys[i], &settings.OwnColourOn[i]);
+    prv_get_colour(iter, own_keys[i], &settings.OwnColour[i]);
+  }
+  prv_get_bool(iter, MESSAGE_KEY_OwnColourLine, &settings.LineColourOn);
+  prv_get_colour(iter, MESSAGE_KEY_ColourLine, &settings.LineColour);
   const uint32_t pic_keys[BACKGROUND_COLOURS] = { MESSAGE_KEY_PicColor1, MESSAGE_KEY_PicColor2, MESSAGE_KEY_PicColor3,
     MESSAGE_KEY_PicColor4 };
   for (int i = 0; i < BACKGROUND_COLOURS; i++) { prv_get_colour(iter, pic_keys[i], &settings.PicColor[i]); }

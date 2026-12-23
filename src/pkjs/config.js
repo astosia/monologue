@@ -23,30 +23,36 @@ var SHOWS_MORE = SHOWS.concat([   // (not on aplite)
   { "label": "Second time zone", "value": "tz" }
 ], [1, 2, 3, 4, 5].map(function(n) { return { "label": "Pebble app complication " + n, "value": "p" + n }; }));
 
+// The top and bottom positions' second lines, only on the watches with room for them (Time 2, Round 2)
+var BIG_WATCHES = ["NOT_PLATFORM_APLITE", "NOT_PLATFORM_BASALT", "NOT_PLATFORM_CHALK", "NOT_PLATFORM_DIORITE", "NOT_PLATFORM_FLINT"];
+var SHOWS_SECOND = SHOWS_MORE.filter(function(o) { return ["hr", "lo", "lg"].indexOf(o.value) < 0; });
+
+var DATE_FORMATS = [   // (DATE_... in Monologue.h)
+  { "label": "DDD D (WED 9)", "value": "0" },
+  { "label": "MMM D (SEP 9)", "value": "1" },
+  { "label": "D MMM (9 SEP)", "value": "2" },
+  { "label": "D (9), one digit day", "value": "3" },
+  { "label": "DD (09), two digit day", "value": "4" },
+  { "label": "Week number (WK 40)", "value": "5" },
+  { "label": "DDD (WED), weekday only", "value": "6" },
+  { "label": "MMM (SEP), month only", "value": "7" }
+];
+
 // One of the four positions: what it shows, its date's format (only while it shows the date), and
 // its size (not on aplite, whose fonts can't scale)
-function position(name, posKey, dateKey, sizeKey, shows) {
+function position(name, posKey, dateKey, sizeKey, shows, second) {
   return [
     { "type": "select", "messageKey": posKey, "label": name, "defaultValue": shows, "options": SHOWS_MORE,
       "capabilities": ["NOT_PLATFORM_APLITE"] },
     { "type": "select", "messageKey": posKey, "label": name, "defaultValue": shows, "options": SHOWS,
       "capabilities": ["PLATFORM_APLITE"] },
-    {
-      "type": "select",
-      "messageKey": dateKey,
-      "label": name + " date format",
-      "defaultValue": "0",
-      "options": [   // (DATE_... in Monologue.h)
-        { "label": "DDD D (WED 9)", "value": "0" },
-        { "label": "MMM D (SEP 9)", "value": "1" },
-        { "label": "D MMM (9 SEP)", "value": "2" },
-        { "label": "D (9), one digit day", "value": "3" },
-        { "label": "DD (09), two digit day", "value": "4" },
-        { "label": "Week number (WK 40)", "value": "5" },
-        { "label": "DDD (WED), weekday only", "value": "6" },
-        { "label": "MMM (SEP), month only", "value": "7" }
-      ]
-    },
+    { "type": "select", "messageKey": dateKey, "label": name + " date format", "defaultValue": "0", "options": DATE_FORMATS }
+  ].concat(second ? [
+    { "type": "select", "messageKey": posKey + "2", "label": name + " second line", "defaultValue": "em",
+      "options": SHOWS_SECOND, "capabilities": BIG_WATCHES },
+    { "type": "select", "messageKey": dateKey + "2", "label": name + " second line date format", "defaultValue": "0",
+      "options": DATE_FORMATS, "capabilities": BIG_WATCHES }
+  ] : [], [
     {
       "type": "slider",
       "messageKey": sizeKey,
@@ -57,7 +63,7 @@ function position(name, posKey, dateKey, sizeKey, shows) {
       "step": 5,
       "capabilities": ["NOT_PLATFORM_APLITE"]
     }
-  ];
+  ]);
 }
 
 function toggle(key, label, on, more) {
@@ -77,6 +83,16 @@ function colour(key, label, value, set, more) {
   var item = { "type": "color", "messageKey": key, "label": label, "defaultValue": value, "capabilities": [set] };
   Object.keys(more || {}).forEach(function(k) { item[k] = more[k]; });
   return item;
+}
+
+// A position's own colour over a theme: a switch, and a picker that only shows while it's on. (With
+// Custom colours each position has a picker of its own instead: CustomTop and so on)
+function ownColour(name, key, watches) {
+  var set = ["COLOR"].concat(watches || []);
+  return [
+    toggle("OwnColour" + key, name + ": own colour", false, { "capabilities": set }),
+    colour("Colour" + key, name + " colour", "FF5500", "COLOR", { "capabilities": set })
+  ];
 }
 
 var SMALL = ["NOT_PLATFORM_GABBRO", "NOT_PLATFORM_EMERY"], EMERY = ["PLATFORM_EMERY"], GABBRO = ["PLATFORM_GABBRO"];
@@ -129,9 +145,9 @@ module.exports = [
       { "type": "heading", "defaultValue": "Positions" },
       { "type": "text", "capabilities": ["NOT_PLATFORM_APLITE"],
         "defaultValue": "Each position has its own size. A position stops growing when it would run into the ticks, the hand's centre, the icons or the position next to it." }
-    ].concat(position("Top", "PosTop", "DateTop", "SizeTop", "lo"),
+    ].concat(position("Top", "PosTop", "DateTop", "SizeTop", "lo", true),
              position("Right", "PosRight", "DateRight", "SizeRight", "ap"),
-             position("Bottom", "PosBottom", "DateBottom", "SizeBottom", "dt"),
+             position("Bottom", "PosBottom", "DateBottom", "SizeBottom", "dt", true),
              position("Left", "PosLeft", "DateLeft", "SizeLeft", "hr"), [
       // Each only shows while a position uses it (initFaceRules in modifications.js)
       { "type": "text", "id": "APP_HELP", "capabilities": ["NOT_PLATFORM_APLITE"],
@@ -201,7 +217,7 @@ module.exports = [
         "messageKey": "LogoText",
         "defaultValue": "monologue",
         "label": "Custom Logo Text",
-        "description": "Letters, numbers and spaces, up to 17",
+        "description": "Up to 17 letters (accents too), numbers and symbols",
         "attributes": { "placeholder": "monologue", "maxlength": 17 }
       }
     ]
@@ -251,7 +267,7 @@ module.exports = [
     "items": [
       { "type": "heading", "defaultValue": "Background", "capabilities": ["COLOR"] },
       { "type": "select", "messageKey": "BackgroundStyle", "label": "Background", "defaultValue": "0", "capabilities": ["COLOR"],
-        "description": "A pattern has its own colours, and everything on top of it is white (black on Rose). To choose those too, set Colour Theme to Custom colours",
+        "description": "A pattern has its own colours, and everything on top of it is white (black on Rose). To choose those too, use Position Colours below, or set Colour Theme to Custom colours",
         "options": [
           { "label": "Flat colour", "value": "0" },
           { "label": "Rose", "value": "2" },
@@ -273,6 +289,13 @@ module.exports = [
         "capabilities": ["COLOR"], "options": themeOptions("colour") },
       { "type": "select", "messageKey": "BWThemeSelect", "label": "Colour Theme", "defaultValue": "wh",
         "capabilities": ["BW"], "options": themeOptions("bw") },
+      // Each position's own colour over a theme (which show depends on the positions: initFaceRules in modifications.js)
+      { "type": "heading", "id": "POSITION_COLOURS_HEADING", "defaultValue": "Position Colours", "capabilities": ["COLOR"] },
+      { "type": "text", "id": "POSITION_COLOURS_HELP", "capabilities": ["COLOR"],
+        "defaultValue": "Give a position's text, or the battery line, a colour of its own, whatever the colour theme or background." }
+    ], ownColour("Top", "Top"), ownColour("Top second line", "Top2", BIG_WATCHES), ownColour("Right", "Right"),
+       ownColour("Bottom", "Bottom"), ownColour("Bottom second line", "Bottom2", BIG_WATCHES), ownColour("Left", "Left"),
+       ownColour("Battery line", "Line"), [
       // Custom colours: they only show with "Custom colours" picked, and start as the White theme's
       { "type": "heading", "id": "CUSTOM_COLOURS_HEADING", "defaultValue": "Custom Colours" },
       { "type": "select", "id": "LOAD_PRESET", "label": "Load colours from a preset (then change them here)",
@@ -280,12 +303,17 @@ module.exports = [
       { "type": "select", "id": "BW_LOAD_PRESET", "label": "Load colours from a preset (then change them here)",
         "defaultValue": "", "capabilities": ["BW"], "options": themeOptions("bw", "load") },
       colour("BackgroundColor1", "Background", "FFFFFF", "COLOR"),
-      colour("HourDigitsColor", "Time Digits & AM/PM", "0055AA", "COLOR"),
       colour("MinutesHandColor", "Hand", "0055AA", "COLOR"),
       colour("MinuteHandShadowColor", "Hand Shadow", "AAAAFF", "COLOR"),
       colour("MajorTickColor", "Major Tickmarks", "0055AA", "COLOR"),
       colour("MinorTickColor", "Minor Tickmarks", "AAAAFF", "COLOR"),
-      colour("DateColor", "Date, Battery Value & Logo", "555555", "COLOR"),
+      // (the positions, whatever they show; index.js sends these as each position's own colour)
+      colour("CustomTop", "Top", "555555", "COLOR"),
+      colour("CustomTop2", "Top second line", "555555", "COLOR", { "capabilities": ["COLOR"].concat(BIG_WATCHES) }),
+      colour("CustomRight", "Right", "0055AA", "COLOR"),
+      colour("CustomBottom", "Bottom", "555555", "COLOR"),
+      colour("CustomBottom2", "Bottom second line", "555555", "COLOR", { "capabilities": ["COLOR"].concat(BIG_WATCHES) }),
+      colour("CustomLeft", "Left", "0055AA", "COLOR"),
       colour("BatteryLineColor", "Battery Line", "FF5500", "COLOR"),
       colour("BTQTColor", "Bluetooth & Quiet Time Icons", "555555", "COLOR"),
       colour("BWBackgroundColor1", "Background", "FFFFFF", "BW", { "allowGray": true }),

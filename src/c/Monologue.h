@@ -36,7 +36,7 @@ typedef struct ClaySettings {
   bool EnableBattery;
   bool EnableBatteryLine;
   bool EnableLogo;              // unused since 3.0.0 (the same)
-  char LogoText[18];
+  char LogoText[18];            // (until 3.4.1: since then it's Logo, below)
   bool VibeOn;                  // unused since 3.0.0 (now VibeMode)
   bool AddZero12h;
   bool RemoveZero24h;
@@ -91,6 +91,18 @@ typedef struct ClaySettings {
   char TZLabel[8];              // up to three letters before the second time zone's time, or none
   bool TZShowAMPM;              // (with a 12-hour clock)
   uint8_t StepSeparator;        // steps' thousands: 0 by the date language, 1 ",", 2 ".", 3 none
+  // ---- added in 3.3.0 (emery and gabbro only) ----
+  char Second[2][4];            // the top and bottom positions' second lines: "em" (or "") none, or "st",
+                                // "tz", "p1" - "p5", "dt", "ba", "ap" as above
+  uint8_t SecondDate[2];        // and their dates' formats
+  // ---- added in 3.4.0 (colour watches only) ----
+  bool OwnColourOn[6];          // draw its text in its own colour, not the theme's: the top, right, bottom and
+  GColor OwnColour[6];          // left positions, then the top and bottom ones' second lines
+  // ---- added in 3.4.1 (colour watches only) ----
+  bool LineColourOn;            // the battery line too, wherever it is
+  GColor LineColour;
+  // ---- added in 3.4.2 ----
+  char Logo[36];                // up to 17 letters, which can take two bytes each
 } __attribute__((__packed__)) ClaySettings;
 
 // Kept apart from the settings: the phone sends these by themselves, whenever they change
